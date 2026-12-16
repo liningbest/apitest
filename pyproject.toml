@@ -1,7 +1,7 @@
 [project]
 name = "apitest"
 version = "0.6.0"
-description = "Latency & throughput benchmark for AI APIs: TTFT, tok/s, stability, gateway overhead (OpenAI-compatible / Anthropic / Gemini)"
+description = "Benchmark, test and monitor LLM APIs across OpenAI Chat Completions, Responses, Anthropic and Gemini with a local web UI and CLI"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

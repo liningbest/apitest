@@ -4,7 +4,7 @@
 
 # apitest
 
-**AI API 测速与对比工具** — 量化每个模型、每家网关的首字延迟、吞吐与稳定性
+**在本地网页或命令行中检测、对比和监控大模型 API。**
 
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776ab?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -17,27 +17,57 @@
 
 ---
 
-同一个模型，直连和走中转站差多少？两家网关谁的首字更快、谁半夜掉速？"感觉慢"能不能变成一张可复现的报告？
+同一个模型，走中转站比直连多等多久才能看到第一个字？并发升到多少会开始限流？哪家网关在晚高峰仍然稳定？
 
-`apitest` 就是为这个做的：一条命令或一个本地网页，对任意 OpenAI 兼容 / Anthropic / Gemini 接口发起真实的流式请求，测出 **TTFT、吞吐、总耗时、成功率、卡顿**，多轮统计后给出分位数、波动和排行，并把每次结果存入历史，随时回看趋势。
+**apitest** 用相同的提示词向多个端点发起请求，对比首字延迟、可见文本生成速度、成功率和预估费用。支持 **OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 和 Google Gemini**，也可以测试兼容这些协议的中转站。
 
-<p align="center"><img src="docs/screenshots/run.zh.png" width="880" alt="测速页的进度卡片和流式输出"></p>
+<p align="center"><img src="docs/screenshots/summary.zh.png" width="880" alt="两个模拟模型的首字延迟、吞吐和成功率对比"></p>
 
-## 0.6 工作区
+## 可以做什么
 
-[完整使用说明与升级注意事项](docs/workbench.zh-CN.md) · 四协议体检、跨站批测、长期监控与阶梯压测均已集成。新建监控或运行测试会消耗上游额度。
+| 任务 | 查看结果 |
+|---|---|
+| 对比网关 | 把直连端点设为基线，多轮对比首个 token、首个可见文字、总耗时和卡顿。 |
+| 检查接口兼容性 | 拉取模型列表，再验证实际生成、流式响应、工具调用、结构化输出、图片理解和多轮对话。 |
+| 批量检测模型 | 筛选模型、批量测试、复测失败项，跨端点对比返回的模型名和文本哈希。 |
+| 选择并发档位 | 逐阶增加并发，观察首字 P95、总吞吐、限流率和失败率，查看建议并发数。 |
+| 长期监控 | 按时段自动采样，查看小时热力图，在连续失败和恢复时通过 Webhook 接收通知。 |
+| 估算费用与复盘 | 设置请求数和预算上限，按相同测试条件对比历史记录，导出 HTML、JSON、CSV 或 Markdown。 |
 
-## 特性
+[0.6 使用与升级指南](docs/workbench.zh-CN.md) · [版本记录](CHANGELOG.md)
 
-- **四类接口一套口径**：OpenAI 兼容（含各类中转 / 代理站）、OpenAI Responses、Anthropic Messages、Google Gemini，可手动指定协议，Responses 请显式选择，流式与非流式都支持。
-- **测得准**：TTFB、TTFT、首个可见文本 token、总耗时、输出 tok/s、流式最大卡顿、思考 tokens、结束原因（是否被 `max_tokens` 截断）。可见文字与整体吞吐分开显示，重试等待计入总时间。
-- **统计而不是单次**：均值 / P50 / P90 / P99 / 最小最大 / 标准差 / 变异系数；样本不足、输出长度不一致、token 为估算时自动提示"这个对比不可信"。
-- **对比实验设计**：多目标默认交替轮询摊平时间漂移；可指定基线目标（如直连上游）直接算出网关开销；估算 token 的目标不参与吞吐排名。
-- **负载模式**：轮次、并发、持续压测、预热、重试、请求间隔，Ctrl+C 随时中断并保留已完成部分。
-- **本地 Web 界面**：端点管理（拉取模型、测试连接、一键快速测试）、实时曲线与流式输出、排行、可排序汇总、逐次明细、历史回看与对比、趋势图、连通诊断、深浅主题。
-- **可留档**：历史记录含每次请求明细；导出 JSON / CSV / Markdown / HTML；`--json` 便于脚本处理。
-- **连通诊断**：拆解 DNS / TCP / TLS / HTTP 各阶段延迟并记录历史，先分清是网络慢还是模型慢。
-- **界面支持简体中文、繁體中文、English**：按浏览器语言自动选择，顶栏可切换。
+## 快速开始
+
+使用 Python 3.9 或更高版本，并安装 [uv](https://github.com/astral-sh/uv)。
+
+```bash
+git clone https://github.com/liningbest/apitest.git
+cd apitest
+uv sync --locked
+uv run apitest web
+```
+
+打开[本地工作台](http://127.0.0.1:8787)，在「端点」添加地址和密钥，进入「接口体检」验证生成能力，再到「测速」选择模型。macOS 用户也可以双击项目中的「启动 API 测试.command」。
+
+### 不用真实密钥，先跑一份报告
+
+在一个终端启动项目自带的模拟服务。
+
+```bash
+uv run python tests/mock_server.py 8765
+```
+
+另开一个终端，在同一项目目录执行以下命令。第一条会生成可独立打开的 `report.html`，后两条分别用于对比四种流式协议和测试 1、2、4 三个并发档位。
+
+```bash
+uv run apitest run --url http://127.0.0.1:8765/v1 --key demo -m mock-fast,mock-slow -n 5 --export report.html
+uv run apitest lab --url http://127.0.0.1:8765 --key demo -m mock-fast --mode protocols --repeat 2
+uv run apitest lab --url http://127.0.0.1:8765 --key demo -m mock-fast --mode ladder --steps 1,2,4 --repeat 2
+```
+
+`apitest lab` 提供 `inspect`、`protocols`、`batch`、`consistency` 和 `ladder` 五种模式。默认按目标输出表格，加 `--json` 可供脚本读取，参数说明见 `apitest lab --help`。
+
+真实请求可能产生费用。设置预算前请先填写模型单价，预估费用与供应商账单可能有差异。监控只在本机 Web 服务运行期间对已创建的任务采样。
 
 ## 支持的接口
 
@@ -48,39 +78,16 @@
 | Anthropic | `/v1/messages`，支持思考片段与 usage | `https://api.anthropic.com` |
 | Gemini | `generateContent` / `streamGenerateContent`，支持 thoughts | `https://generativelanguage.googleapis.com` |
 
-## 安装
+## 接入真实端点
 
-需要 Python 3.9+。推荐用 [uv](https://github.com/astral-sh/uv)：
-
-```bash
-git clone https://github.com/liningbest/apitest.git
-cd apitest
-uv sync
-uv run apitest --help
-```
-
-或者 `pip install -e .`。下文的 `apitest` 等价于 `uv run apitest`。
-
-## 快速开始
-
-**30 秒测一个接口**（不写配置）：
+在 macOS 或 Linux 终端执行 `source .venv/bin/activate`，或为下文的 `apitest` 命令加上 `uv run` 前缀。先设置环境变量 `APITEST_API_KEY`，再将示例地址和模型名替换为实际值。测试 Responses 时显式指定 `-p responses`。
 
 ```bash
-apitest run --url https://api.openai.com/v1 --key sk-xxx -m gpt-4o-mini -n 5
+apitest run --url https://api.example.com/v1 -m your-model -n 5
+apitest init
 ```
 
-**同一端点对比多个模型**：
-
-```bash
-apitest run --url https://api.example.com/v1 --key sk-xxx -m gpt-4o-mini,deepseek-chat -n 5 --sort tps
-```
-
-**多家网关长期对比**（推荐写配置）：
-
-```bash
-apitest init          # 生成 ./apitest.yaml，填入端点
-apitest run --all     # 所有端点所有模型，交替轮询
-```
+需要反复对比多家网关时，可以编辑 `apitest init` 生成的 `apitest.yaml`。请按实际情况替换示例模型名和单价，通过环境变量引用密钥。
 
 ```yaml
 # apitest.yaml
@@ -98,15 +105,15 @@ endpoints:
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: ${ANTHROPIC_API_KEY}
-    models: [claude-sonnet-5]
+    models: [your-anthropic-model]
   relay:
-    base_url: https://api.some-relay.com/v1
-    api_key: sk-xxx
+    base_url: https://relay.example.com/v1
+    api_key: ${RELAY_API_KEY}
     models: [gpt-4o-mini]
     headers: { X-Custom: value }          # 可选：附加请求头
 ```
 
-终端输出示例：
+执行 `apitest run --all` 可交替测试已配置的模型。下面是一份两端点对比的示例。
 
 ```
                                 测速汇总  (10 次请求，用时 41.2s)
@@ -125,7 +132,7 @@ apitest web               # 自动打开 http://127.0.0.1:8787
 apitest web --port 9000 --no-open
 ```
 
-<p align="center"><img src="docs/screenshots/summary.zh.png" width="880" alt="汇总表与排行"></p>
+<p align="center"><img src="docs/screenshots/run.zh.png" width="880" alt="测速进度与实时流式输出"></p>
 
 | 页面 | 功能 |
 |---|---|
@@ -147,12 +154,12 @@ apitest web --port 9000 --no-open
 
 | 指标 | 含义 |
 |---|---|
-| **TTFB** | 发出请求到收到 HTTP 响应头。握手 + 首字节，能立刻区分网络问题和模型问题 |
+| **TTFB** | 发出请求到收到 HTTP 响应头，可能包含连接和上游等待时间 |
 | **TTFT** | 发出请求到收到第一个 token（文本或思考片段） |
 | **TTFT 文本** | 到第一个可见文本 token。思考片段是否透传不影响它 |
 | **总耗时** | 发出请求到流结束 |
 | **tok/s** | 已知可见 tokens ÷ 首末文本片段之间的时长。单段或不足 50ms 时使用总耗时，流式集中返回不参与吞吐排名 |
-| **±** | 标准差；样本少于 5 次时以 ± 和 P90 为准，不要只看均值 |
+| **±** | 标准差。样本少时，波动和分位数的估计都可能不稳定 |
 | **CV** | 标准差 / 均值，越小越稳（<15% 绿，<40% 黄） |
 | **卡顿** | 流式响应相邻两个 chunk 的最长间隔，对 coding 场景很敏感 |
 | **截断** | 结束原因为 `length` / `max_tokens` 的次数 |
@@ -190,17 +197,6 @@ apitest presets                       # 内置提示词预设
 ```
 
 内置预设：`short`（首字延迟）、`medium`（默认）、`long`（吞吐）、`code`、`long-input`（约 3000 token 输入，测 prefill）、`json`。
-
-## 本地验证（不需要真实 Key）
-
-仓库自带一个同时模拟四种接口的服务器：
-
-```bash
-python tests/mock_server.py 8765 &
-apitest run --url http://127.0.0.1:8765/v1 -m mock-fast,mock-slow -n 3 --no-history
-apitest run --url http://127.0.0.1:8765 -p anthropic -m mock-fast -n 2 --no-history
-apitest run --url http://127.0.0.1:8765 -p gemini -m gemini-mock -n 2 --no-history
-```
 
 ## 配置与数据
 
