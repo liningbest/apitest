@@ -1,4 +1,5 @@
 """三类 API 风格的请求构造与流式解析：OpenAI 兼容 / Anthropic Messages / Google Gemini。"""
+
 from __future__ import annotations
 
 import json
@@ -8,7 +9,7 @@ from typing import Any, AsyncIterator, Dict, Optional, Tuple
 
 import httpx
 
-PROVIDERS = ("openai", "anthropic", "gemini")
+PROVIDERS = ("openai", "responses", "anthropic", "gemini")
 ANTHROPIC_VERSION = "2023-06-01"
 GEMINI_DEFAULT_URL = "https://generativelanguage.googleapis.com"
 
@@ -27,6 +28,8 @@ class Target:
     price_in: Optional[float] = None  # USD / 1M input tokens
     price_out: Optional[float] = None  # USD / 1M output tokens
 
+    pricing: Dict[str, float] = field(default_factory=dict)
+
     @property
     def label(self) -> str:
         return f"{self.name}/{self.model}"
@@ -34,6 +37,8 @@ class Target:
 
 def detect_provider(base_url: str, api_key: str = "") -> str:
     u = (base_url or "").lower()
+    if u.rstrip("/").endswith("/responses"):
+        return "responses"
     if "anthropic" in u or api_key.startswith("sk-ant-"):
         return "anthropic"
     if "googleapis.com" in u or "gemini" in u or api_key.startswith("AIza"):
@@ -47,6 +52,8 @@ def _strip(url: str) -> str:
 
 def chat_url(t: Target, stream: bool = True) -> str:
     base = _strip(t.base_url) or (GEMINI_DEFAULT_URL if t.provider == "gemini" else "")
+    if t.provider == "responses":
+        return models_url(t).removesuffix("/models") + "/responses"
     if t.provider == "openai":
         if base.endswith("/chat/completions"):
             return base
@@ -71,7 +78,7 @@ def chat_url(t: Target, stream: bool = True) -> str:
 
 def models_url(t: Target) -> str:
     base = _strip(t.base_url) or (GEMINI_DEFAULT_URL if t.provider == "gemini" else "")
-    for suffix in ("/chat/completions", "/messages"):
+    for suffix in ("/chat/completions", "/messages", "/responses"):
         if base.endswith(suffix):
             base = base[: -len(suffix)]
     if t.provider == "gemini":
@@ -85,7 +92,7 @@ def models_url(t: Target) -> str:
 
 def auth_headers(t: Target) -> Dict[str, str]:
     h: Dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-    if t.provider == "openai":
+    if t.provider in ("openai", "responses"):
         if t.api_key:
             h["Authorization"] = f"Bearer {t.api_key}"
     elif t.provider == "anthropic":
@@ -127,6 +134,18 @@ def build_body(
             body["temperature"] = temperature
         if stream:
             body["stream_options"] = {"include_usage": True}
+    elif t.provider == "responses":
+        body = {
+            "model": t.model,
+            "input": prompt,
+            "stream": stream,
+            "store": False,
+            "max_output_tokens": max_tokens,
+        }
+        if system:
+            body["instructions"] = system
+        if temperature is not None:
+            body["temperature"] = temperature
     elif t.provider == "anthropic":
         body = {
             "model": t.model,
@@ -197,29 +216,85 @@ async def iter_sse(response: httpx.Response) -> AsyncIterator[Tuple[str, str]]:
 
 
 def _usage_openai(u: Dict[str, Any]) -> Dict[str, int]:
-    details = u.get("completion_tokens_details") or {}
+    details = u.get("completion_tokens_details") or u.get("output_tokens_details") or {}
     return {
-        "input": int(u.get("prompt_tokens") or 0),
-        "output": int(u.get("completion_tokens") or 0),
+        "input": int(u.get("prompt_tokens") or u.get("input_tokens") or 0),
+        "output": int(u.get("completion_tokens") or u.get("output_tokens") or 0),
+        "cached": int(
+            (u.get("prompt_tokens_details") or u.get("input_tokens_details") or {}).get("cached_tokens") or 0
+        ),
         "reasoning": int(details.get("reasoning_tokens") or 0),
     }
 
 
+def _anthropic_usage(u):
+    cached, written = int(u.get("cache_read_input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0)
+    return {
+        "input": int(u.get("input_tokens") or 0) + cached + written,
+        "cached": cached,
+        "written": written,
+        "output": int(u.get("output_tokens") or 0),
+    }
+
+
 async def parse_stream(provider: str, response: httpx.Response) -> AsyncIterator[StreamEvent]:
+    emitted = False
+    seen_model = ""
     async for event, data in iter_sse(response):
         if data.strip() == "[DONE]":
+            if provider == "openai":
+                yield StreamEvent("end")
             return
         try:
             obj = json.loads(data)
         except json.JSONDecodeError:
-            continue
+            yield StreamEvent("error", error="无效 SSE 数据")
+            return
         if not isinstance(obj, dict):
             continue
 
-        if provider == "openai":
+        message = obj.get("message")
+        response_meta = obj.get("response")
+        model = obj.get("model") or obj.get("modelVersion")
+        if not model and isinstance(message, dict):
+            model = message.get("model")
+        if not model and isinstance(response_meta, dict):
+            model = response_meta.get("model")
+        if model and model != seen_model:
+            seen_model = str(model)
+            yield StreamEvent("model", text=seen_model)
+        if provider == "responses":
+            typ = obj.get("type") or event
+            if typ == "response.output_text.delta" and obj.get("delta"):
+                emitted = True
+                yield StreamEvent("text", text=obj["delta"])
+            elif typ in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta") and obj.get(
+                "delta"
+            ):
+                yield StreamEvent("reasoning", text=obj["delta"])
+            elif typ in ("response.completed", "response.incomplete"):
+                resp = obj.get("response") or {}
+                text, _, usage, reason = parse_nonstream(provider, resp)
+                if not emitted and text:
+                    yield StreamEvent("text", text=text)
+                yield StreamEvent("usage", usage=usage)
+                yield StreamEvent("stop", text=reason or typ.split(".")[-1])
+                yield StreamEvent("end")
+                return
+            elif typ in ("error", "response.failed", "response.cancelled") or obj.get("error"):
+                yield StreamEvent(
+                    "error",
+                    error=str(
+                        (obj.get("response") or {}).get("error") or obj.get("message") or obj.get("error") or typ
+                    )[:300],
+                )
+                return
+        elif provider == "openai":
             if "error" in obj and obj["error"]:
                 err = obj["error"]
-                yield StreamEvent("error", error=err.get("message", str(err)) if isinstance(err, dict) else str(err))
+                yield StreamEvent(
+                    "error", error=err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                )
                 return
             for choice in obj.get("choices") or []:
                 delta = choice.get("delta") or {}
@@ -238,7 +313,7 @@ async def parse_stream(provider: str, response: httpx.Response) -> AsyncIterator
             typ = obj.get("type") or event
             if typ == "message_start":
                 u = (obj.get("message") or {}).get("usage") or {}
-                yield StreamEvent("usage", usage={"input": int(u.get("input_tokens") or 0), "output": 0, "reasoning": 0})
+                yield StreamEvent("usage", usage=_anthropic_usage(u))
             elif typ == "content_block_delta":
                 d = obj.get("delta") or {}
                 if d.get("type") == "text_delta" and d.get("text"):
@@ -253,8 +328,11 @@ async def parse_stream(provider: str, response: httpx.Response) -> AsyncIterator
                 if u:
                     yield StreamEvent(
                         "usage",
-                        usage={"input": int(u.get("input_tokens") or 0), "output": int(u.get("output_tokens") or 0), "reasoning": 0},
+                        usage=_anthropic_usage(u),
                     )
+            elif typ == "message_stop":
+                yield StreamEvent("end")
+                return
             elif typ == "error":
                 err = obj.get("error") or {}
                 yield StreamEvent("error", error=f"{err.get('type', 'error')}: {err.get('message', '')}")
@@ -263,10 +341,12 @@ async def parse_stream(provider: str, response: httpx.Response) -> AsyncIterator
         elif provider == "gemini":
             if "error" in obj:
                 err = obj["error"]
-                yield StreamEvent("error", error=err.get("message", str(err)) if isinstance(err, dict) else str(err))
+                yield StreamEvent(
+                    "error", error=err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                )
                 return
             for cand in obj.get("candidates") or []:
-                for part in ((cand.get("content") or {}).get("parts") or []):
+                for part in (cand.get("content") or {}).get("parts") or []:
                     txt = part.get("text")
                     if not txt:
                         continue
@@ -282,7 +362,9 @@ async def parse_stream(provider: str, response: httpx.Response) -> AsyncIterator
                     "usage",
                     usage={
                         "input": int(um.get("promptTokenCount") or 0),
-                        "output": int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0),
+                        "cached": int(um.get("cachedContentTokenCount") or 0),
+                        "output": int(um.get("candidatesTokenCount") or 0)
+                        + int(um.get("thoughtsTokenCount") or 0),
                         "reasoning": int(um.get("thoughtsTokenCount") or 0),
                     },
                 )
@@ -291,7 +373,19 @@ async def parse_stream(provider: str, response: httpx.Response) -> AsyncIterator
 def parse_nonstream(provider: str, obj: Dict[str, Any]) -> Tuple[str, str, Dict[str, int], str]:
     """非流式响应 -> (text, reasoning, usage, stop_reason)。"""
     text, reasoning, usage, stop = "", "", {"input": 0, "output": 0, "reasoning": 0}, ""
-    if provider == "openai":
+    if provider == "responses":
+        if obj.get("error") or obj.get("status") in ("failed", "cancelled", "queued", "in_progress"):
+            raise RuntimeError(str(obj.get("error") or obj.get("status"))[:300])
+        for item in obj.get("output") or []:
+            for part in item.get("content") or []:
+                if part.get("type") == "output_text":
+                    text += part.get("text", "")
+            for part in item.get("summary") or []:
+                reasoning += part.get("text", "")
+        text = text or obj.get("output_text") or ""
+        usage = _usage_openai(obj.get("usage") or {})
+        stop = (obj.get("incomplete_details") or {}).get("reason") or obj.get("status") or ""
+    elif provider == "openai":
         if obj.get("error"):
             err = obj["error"]
             raise RuntimeError(err.get("message", str(err)) if isinstance(err, dict) else str(err))
@@ -312,14 +406,14 @@ def parse_nonstream(provider: str, obj: Dict[str, Any]) -> Tuple[str, str, Dict[
             elif block.get("type") == "thinking":
                 reasoning += block.get("thinking") or ""
         u = obj.get("usage") or {}
-        usage = {"input": int(u.get("input_tokens") or 0), "output": int(u.get("output_tokens") or 0), "reasoning": 0}
+        usage = _anthropic_usage(u)
         stop = str(obj.get("stop_reason") or "")
     elif provider == "gemini":
         if obj.get("error"):
             err = obj["error"]
             raise RuntimeError(err.get("message", str(err)) if isinstance(err, dict) else str(err))
         for cand in obj.get("candidates") or []:
-            for part in ((cand.get("content") or {}).get("parts") or []):
+            for part in (cand.get("content") or {}).get("parts") or []:
                 if part.get("thought"):
                     reasoning += part.get("text") or ""
                 else:
@@ -328,6 +422,7 @@ def parse_nonstream(provider: str, obj: Dict[str, Any]) -> Tuple[str, str, Dict[
         um = obj.get("usageMetadata") or {}
         usage = {
             "input": int(um.get("promptTokenCount") or 0),
+            "cached": int(um.get("cachedContentTokenCount") or 0),
             "output": int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0),
             "reasoning": int(um.get("thoughtsTokenCount") or 0),
         }
@@ -339,7 +434,13 @@ def parse_models(provider: str, obj: Any) -> list:
     out = []
     if provider == "gemini":
         for m in (obj.get("models") if isinstance(obj, dict) else []) or []:
-            out.append({"id": (m.get("name") or "").replace("models/", ""), "name": m.get("displayName", ""), "created": ""})
+            out.append(
+                {
+                    "id": (m.get("name") or "").replace("models/", ""),
+                    "name": m.get("displayName", ""),
+                    "created": "",
+                }
+            )
         return out
     items = obj.get("data") if isinstance(obj, dict) else obj
     for m in items or []:

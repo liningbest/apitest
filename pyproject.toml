@@ -1,6 +1,6 @@
 [project]
 name = "apitest"
-version = "0.1.0"
+version = "0.6.0"
 description = "Latency & throughput benchmark for AI APIs: TTFT, tok/s, stability, gateway overhead (OpenAI-compatible / Anthropic / Gemini)"
 readme = "README.md"
 requires-python = ">=3.9"

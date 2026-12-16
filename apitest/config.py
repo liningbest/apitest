@@ -1,4 +1,5 @@
 """配置文件加载：apitest.yaml / ~/.config/apitest/config.yaml，支持 ${ENV} 展开。"""
+
 from __future__ import annotations
 
 import os
@@ -66,8 +67,10 @@ _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 def expand_env(value: Any) -> Any:
     if isinstance(value, str):
+
         def repl(m):
             return os.environ.get(m.group(1), m.group(2) if m.group(2) is not None else "")
+
         return _ENV_RE.sub(repl, value)
     if isinstance(value, dict):
         return {k: expand_env(v) for k, v in value.items()}
@@ -108,8 +111,12 @@ def _split_models(spec: Any) -> List[str]:
 
 
 def endpoint_targets(name: str, ep: Dict[str, Any], models: Optional[List[str]] = None) -> List[Target]:
+    if ep.get("disabled"):
+        raise ValueError(f"端点已停用: {name}")
     base_url = str(ep.get("base_url") or ep.get("url") or "")
     api_key = str(ep.get("api_key") or ep.get("key") or "")
+    if ep.get("active_key"):
+        api_key = ep["keys"][int(ep["active_key"]) - 1]
     provider = str(ep.get("provider") or detect_provider(base_url, api_key)).lower()
     if provider not in PROVIDERS:
         raise ValueError(f"端点 {name} 的 provider 非法: {provider}（可选 {', '.join(PROVIDERS)}）")
@@ -134,8 +141,15 @@ def endpoint_targets(name: str, ep: Dict[str, Any], models: Optional[List[str]] 
                 model=m,
                 headers=dict(ep.get("headers") or {}),
                 extra_body=dict(ep.get("extra_body") or {}),
-                price_in=pin,
-                price_out=pout,
+                pricing={
+                    k: float(v)
+                    for k, v in p.items()
+                    if k in ("cached", "written", "reasoning", "multiplier") and v is not None
+                }
+                if isinstance(p, dict)
+                else {},
+                price_in=float(pin) if pin is not None else None,
+                price_out=float(pout) if pout is not None else None,
             )
         )
     return out
@@ -162,15 +176,32 @@ def resolve_targets(
         if prov == "auto":
             prov = detect_provider(url, api_key)
         if not api_key:
-            api_key = os.environ.get({"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY"}[prov], "")
+            api_key = os.environ.get(
+                {
+                    "openai": "OPENAI_API_KEY",
+                    "responses": "OPENAI_API_KEY",
+                    "anthropic": "ANTHROPIC_API_KEY",
+                    "gemini": "GEMINI_API_KEY",
+                }[prov],
+                "",
+            )
         model_list = _split_models(models)
         if not model_list:
             raise ValueError("使用 --url 时必须通过 -m/--model 指定模型（可逗号分隔多个）")
-        ep = {"provider": prov, "base_url": url, "api_key": api_key, "models": model_list, "headers": headers or {}, "extra_body": extra_body or {}}
+        ep = {
+            "provider": prov,
+            "base_url": url,
+            "api_key": api_key,
+            "models": model_list,
+            "headers": headers or {},
+            "extra_body": extra_body or {},
+        }
         targets.extend(endpoint_targets(name or _name_from_url(url), ep))
 
     if use_all:
         for n, ep in endpoints.items():
+            if ep.get("disabled"):
+                continue
             targets.extend(endpoint_targets(n, ep, _split_models(models) or None))
 
     for spec in endpoint_specs:

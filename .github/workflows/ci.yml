@@ -6,6 +6,20 @@ on:
   pull_request:
 
 jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: uv sync --locked --python 3.12
+      - run: npm ci --prefix tests
+      - run: tests/node_modules/.bin/playwright install --with-deps chromium
+      - run: uv run --locked python tests/browser.py
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -18,6 +32,8 @@ jobs:
         run: uv sync --python ${{ matrix.python-version }}
       - name: Import check
         run: uv run python -c "import apitest.cli, apitest.web, apitest.runner"
+      - name: Regression tests
+        run: uv run python -m unittest discover -s tests -v
       - name: Smoke test against mock server
         run: |
           uv run python tests/mock_server.py 8765 &

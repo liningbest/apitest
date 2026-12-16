@@ -1,4 +1,5 @@
 """终端展示（rich）与导出（json / csv / markdown）。"""
+
 from __future__ import annotations
 
 import csv
@@ -11,7 +12,14 @@ from typing import Any, Dict, List, Optional
 from rich import box
 from rich.console import Console, Group, RenderableType
 from rich.panel import Panel
-from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    TimeElapsedColumn,
+)
 from rich.table import Table
 from rich.text import Text
 
@@ -33,6 +41,77 @@ def fmt_n(x: float, digits: int = 1) -> str:
     if x <= 0:
         return "-"
     return f"{x:.{digits}f}"
+
+
+def lab_report(mode, rows, budget, stopped="") -> Group:
+    """Render a compact table per target. Treat upstream strings as literal text."""
+    columns = {
+        "inspect": ("检查项", "结果", "耗时", "详情"),
+        "protocols": ("轮次", "协议", "结果", "首字", "总耗时", "tok/s", "备注"),
+        "ladder": ("并发", "请求", "成功率", "首字 P95", "单次 tok/s", "总 tok/s", "限流率"),
+        "consistency": ("轮次", "结果", "精确匹配", "文本哈希", "输出 tok", "返回模型或错误"),
+        "batch": ("结果", "首字", "总耗时", "tok/s", "返回模型或错误"),
+    }
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["endpoint"], row["model"]].append(row)
+    blocks = []
+    for (endpoint, model), items in groups.items():
+        table = Table(
+            *columns[mode], title=Text(f"{endpoint} / {model}"), title_justify="left", box=box.SIMPLE
+        )
+        for i, r in enumerate(items, 1):
+            status = {True: "通过", False: "失败", None: "未知"}[r.get("ok")]
+            note = r.get("error") or ""
+            speed = "缓冲" if r.get("buffered") else fmt_n(r.get("tps") or 0)
+            mark = " 估" if r.get("estimated") or r.get("tokens_estimated") else ""
+            if mode == "inspect":
+                cells = [r["check"], status, fmt_s(r["elapsed"]), r["detail"]]
+            elif mode == "ladder":
+                cells = [
+                    r["concurrency"],
+                    r["n"],
+                    f"{r['success']:.1%}",
+                    fmt_s(r["ttft"]),
+                    speed + mark,
+                    fmt_n(r["total_tps"]) + mark,
+                    f"{r['limited']:.1%}",
+                ]
+            elif mode == "consistency":
+                match = ("是" if r["format_ok"] else "否") if r["ok"] else "—"
+                cells = [
+                    i,
+                    status,
+                    match,
+                    (r.get("text_hash") or "—")[:12],
+                    r["output_tokens"],
+                    note or r.get("response_model") or "—",
+                ]
+            else:
+                cells = [status, fmt_s(r.get("ttft")), fmt_s(r.get("total")), speed + mark]
+                if mode == "protocols":
+                    cells = [r["index"], r["provider"], *cells, note]
+                else:
+                    cells.append(note or r.get("response_model") or "—")
+            table.add_row(*(Text(str(cell)) for cell in cells))
+        blocks.append(table)
+        if mode == "ladder":
+            last = items[-1]
+            blocks.append(
+                Text(
+                    f"建议并发 {last['suggested'] or '—'}  ·  拐点 {last['knee'] or '—'}  ·  "
+                    f"首次限流 {last['first_limit'] or '—'}"
+                )
+            )
+            for item in items:
+                if item["error"]:
+                    blocks.append(Text(f"并发 {item['concurrency']}  {item['error']}", style="yellow"))
+    count, unpriced = budget["requests"], budget["unpriced"]
+    fee = "—" if count == unpriced else f"${budget['estimated_usd']:.6f}"
+    blocks.append(Text(f"请求 {count} 次  ·  已定价部分估算 {fee}  ·  未定价 {unpriced} 次"))
+    if stopped:
+        blocks.append(Text("已停止 · " + stopped, style="yellow"))
+    return Group(*blocks)
 
 
 def fmt_cost(x: Optional[float]) -> str:
@@ -67,7 +146,13 @@ def styled(text: str, style: str) -> Text:
 
 
 class LiveBoard:
-    def __init__(self, per_target_total: Optional[int], console: Console, verbose: bool = False, show_output: bool = False):
+    def __init__(
+        self,
+        per_target_total: Optional[int],
+        console: Console,
+        verbose: bool = False,
+        show_output: bool = False,
+    ):
         self.console = console
         self.verbose = verbose
         self.show_output = show_output
@@ -167,11 +252,11 @@ class LiveBoard:
 # ---------------------------------------------------------------------------
 
 SORT_KEYS = {
-    "ttft": lambda s: (s.ttft.mean if s.ttft.n else float("inf")),
+    "ttft": lambda s: s.ttft.mean if s.ttft.n else float("inf"),
     "tps": lambda s: -(s.tps.mean if s.tps.n else 0),
-    "total": lambda s: (s.total.mean if s.total.n else float("inf")),
+    "total": lambda s: s.total.mean if s.total.n else float("inf"),
     "success": lambda s: (-s.success_rate, s.total.mean),
-    "cost": lambda s: (s.cost_total if s.cost_total is not None else float("inf")),
+    "cost": lambda s: s.cost_total if s.cost_total is not None else float("inf"),
     "none": lambda s: 0,
 }
 
@@ -185,11 +270,20 @@ def summary_table(summaries: List[Summary], title: str = "测速汇总") -> Tabl
     show_cost = any(s.cost_total is not None for s in summaries)
     show_gap = any(s.max_gap.n > 0 for s in summaries)
     multi_round = any(s.n > 1 for s in summaries)
-    show_text = any(s.ttft_text.n and abs(s.ttft_text.mean - s.ttft.mean) > 0.05 for s in summaries) or any(s.reasoning_tokens_mean > 0 for s in summaries)
+    show_text = any(s.ttft_text.n and abs(s.ttft_text.mean - s.ttft.mean) > 0.05 for s in summaries) or any(
+        s.reasoning_tokens_mean > 0 for s in summaries
+    )
     show_think = any(s.reasoning_tokens_mean > 0 for s in summaries)
     show_trunc = any(s.truncated for s in summaries)
     show_base = any(s.baseline for s in summaries)
-    tb = Table(title=title, box=box.ROUNDED, title_style="bold", header_style="bold cyan", show_lines=False, pad_edge=False)
+    tb = Table(
+        title=title,
+        box=box.ROUNDED,
+        title_style="bold",
+        header_style="bold cyan",
+        show_lines=False,
+        pad_edge=False,
+    )
     tb.add_column("#", justify="right", style="dim")
     tb.add_column("目标 / 模型", style="bold", no_wrap=True)
     tb.add_column("成功", justify="right", no_wrap=True)
@@ -224,6 +318,7 @@ def summary_table(summaries: List[Summary], title: str = "测速汇总") -> Tabl
         est = "~" if s.tokens_estimated else ""
         cv = s.ttft.cv
         cv_style = "green" if cv < 0.15 else "yellow" if cv < 0.4 else "red"
+
         def delta(v: Optional[float]) -> Any:
             if v is None:
                 return styled("基线", "bold cyan") if s.baseline else "-"
@@ -248,16 +343,27 @@ def summary_table(summaries: List[Summary], title: str = "测速汇总") -> Tabl
             row.append(fmt_s(s.total.p90))
         if show_base:
             row.append(delta(s.total_vs_base))
-        row.append((f"{est}{s.out_tokens.mean:.0f}" + (" [yellow]估[/]" if s.tokens_source != "usage" else "")) if s.out_tokens.n else "-")
+        row.append(
+            (f"{est}{s.out_tokens.mean:.0f}" + (" [yellow]估[/]" if s.tokens_source != "usage" else ""))
+            if s.out_tokens.n
+            else "-"
+        )
         if show_think:
             row.append(f"{s.reasoning_tokens_mean:.0f}" if s.reasoning_tokens_mean else "-")
         row.append(f"{s.text_chars_mean:.0f}" if s.text_chars_mean else "-")
         if show_trunc:
             row.append(styled(str(s.truncated), "red") if s.truncated else "-")
-        row.append(styled(fmt_n(s.tps.mean) + (" 估" if s.tokens_source != "usage" else ""), color_tps(s.tps.mean) if s.tokens_source == "usage" else "yellow"))
+        row.append(
+            styled(
+                fmt_n(s.tps.mean) + (" 估" if s.tokens_source != "usage" else ""),
+                color_tps(s.tps.mean) if s.tokens_source == "usage" else "yellow",
+            )
+        )
         if multi_round:
             row.append(f"{fmt_n(s.tps.min)}~{fmt_n(s.tps.max)}" if s.tps.n else "-")
-            row.append(styled(f"{cv * 100:.0f}%" if s.ttft.n > 1 else "-", cv_style if s.ttft.n > 1 else "dim"))
+            row.append(
+                styled(f"{cv * 100:.0f}%" if s.ttft.n > 1 else "-", cv_style if s.ttft.n > 1 else "dim")
+            )
         if show_gap:
             row.append(fmt_s(s.max_gap.max) if s.max_gap.n else "-")
         if show_cost:
@@ -284,8 +390,16 @@ def details_table(results: List[RequestResult], show_output: bool = False) -> Ta
     for r in results:
         if r.warmup:
             continue
-        status = styled("OK", "green") if r.ok else styled(f"FAIL{' (重试' + str(r.attempt) + ')' if r.attempt > 1 else ''}", "red")
-        preview = " ".join(r.error.split()) if not r.ok else ((" ".join(r.text.split())[:80]) if show_output else "")
+        status = (
+            styled("OK", "green")
+            if r.ok
+            else styled(f"FAIL{' (重试' + str(r.attempt) + ')' if r.attempt > 1 else ''}", "red")
+        )
+        preview = (
+            " ".join(r.error.split())
+            if not r.ok
+            else ((" ".join(r.text.split())[:80]) if show_output else "")
+        )
         tb.add_row(
             str(r.index + 1),
             f"{r.target}/{r.model}",
@@ -328,14 +442,16 @@ def ranking_panel(summaries: List[Summary]) -> Optional[Panel]:
     if r["stable"] and r["stable"].ttft.n > 1:
         rows.append(f"📈 最稳定     [bold]{r['stable'].label}[/]  TTFT CV {r['stable'].ttft.cv * 100:.0f}%")
     if r["reliable"]:
-        rows.append(f"✅ 最可靠     [bold]{r['reliable'].label}[/]  成功率 {r['reliable'].success_rate * 100:.0f}%")
+        rows.append(
+            f"✅ 最可靠     [bold]{r['reliable'].label}[/]  成功率 {r['reliable'].success_rate * 100:.0f}%"
+        )
     return Panel("\n".join(rows), title="排行", border_style="green", expand=False)
 
 
 def legend_text() -> Text:
     return Text.from_markup(
-        "[dim]TTFB=收到响应头  TTFT=首个 token  吞吐=输出 tokens ÷ 首字后的生成时长  "
-        "TTFT文本=首个可见文本 token（思考片段不计）  吞吐分母用首个文本 token 之后的时长  ±=标准差  "
+        "[dim]TTFB=收到响应头  TTFT=首个 token  吞吐=可见 tokens ÷ 文本生成时长  "
+        "TTFT文本=首个可见文本 token（思考片段不计）  单段或集中返回用总时长，排除吞吐排名  ±=标准差  "
         "CV=标准差/均值(越小越稳)  卡顿=流式相邻 chunk 最长间隔  估=token 数为估算(不参与吞吐排名)  vs基线=相对基线目标的增量  ↻n=经重试的请求数[/]"
     )
 
@@ -345,7 +461,9 @@ def legend_text() -> Text:
 # ---------------------------------------------------------------------------
 
 
-def build_payload(meta: Dict[str, Any], summaries: List[Summary], results: List[RequestResult]) -> Dict[str, Any]:
+def build_payload(
+    meta: Dict[str, Any], summaries: List[Summary], results: List[RequestResult]
+) -> Dict[str, Any]:
     return {
         "meta": meta,
         "summaries": [s.to_dict() for s in summaries],
@@ -356,8 +474,39 @@ def build_payload(meta: Dict[str, Any], summaries: List[Summary], results: List[
 def to_csv(results: List[RequestResult]) -> str:
     buf = io.StringIO()
     cols = [
-        "index", "target", "model", "provider", "ok", "status_code", "error_kind", "error", "ttfb", "ttft", "ttft_text", "total",
-        "gen_time", "input_tokens", "output_tokens", "reasoning_tokens", "tokens_estimated", "tps", "chunks", "max_gap", "cost", "started_at", "attempt",
+        "index",
+        "target",
+        "model",
+        "provider",
+        "ok",
+        "status_code",
+        "error_kind",
+        "error",
+        "ttfb",
+        "ttft",
+        "ttft_text",
+        "total",
+        "gen_time",
+        "input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "tokens_estimated",
+        "tps",
+        "chunks",
+        "max_gap",
+        "cost",
+        "started_at",
+        "attempt",
+        "response_model",
+        "reasoning_start",
+        "thinking_time",
+        "overall_tps",
+        "buffered",
+        "cached_tokens",
+        "written_tokens",
+        "stop_reason",
+        "truncated",
+        "text_hash",
     ]
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()
@@ -367,19 +516,30 @@ def to_csv(results: List[RequestResult]) -> str:
             continue
         for k in ("ttfb", "ttft", "ttft_text", "total"):
             d[k] = round(d.get(k) or 0, 4)
-        w.writerow(d)
+        w.writerow(
+            {
+                k: ("'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v)
+                for k, v in d.items()
+            }
+        )
     return buf.getvalue()
 
 
 def to_markdown(meta: Dict[str, Any], summaries: List[Summary]) -> str:
-    lines = [f"# AI API 测速报告", ""]
+    lines = ["# AI API 测速报告", ""]
     lines.append(f"- 时间: {meta.get('time', '')}")
-    lines.append(f"- 预设/提示词: {meta.get('preset') or '自定义'}  max_tokens={meta.get('max_tokens')}  流式={'是' if meta.get('stream') else '否'}")
+    lines.append(
+        f"- 预设/提示词: {meta.get('preset') or '自定义'}  max_tokens={meta.get('max_tokens')}  流式={'是' if meta.get('stream') else '否'}"
+    )
     lines.append(f"- 轮次: {meta.get('rounds')}  并发: {meta.get('concurrency')}  预热: {meta.get('warmup')}")
+    if meta.get("billed_usd") is not None:
+        lines.append(f"- 实付（手动录入） USD {meta['billed_usd']}")
     if meta.get("tag"):
         lines.append(f"- 标签: {meta['tag']}")
     lines.append("")
-    lines.append("| # | 目标 | 模型 | 成功率 | TTFT 均值 | TTFT P90 | 总耗时 均值 | 输出 tok | 吞吐 tok/s | TTFT CV | 费用 |")
+    lines.append(
+        "| # | 目标 | 模型 | 成功率 | TTFT 均值 | TTFT P90 | 总耗时 均值 | 输出 tok | 吞吐 tok/s | TTFT CV | 费用 |"
+    )
     lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
     for i, s in enumerate(summaries, 1):
         est = "~" if s.tokens_estimated else ""
@@ -387,6 +547,19 @@ def to_markdown(meta: Dict[str, Any], summaries: List[Summary]) -> str:
             f"| {i} | {s.target} | {s.model} | {s.ok}/{s.n} | {fmt_s(s.ttft.mean)} | {fmt_s(s.ttft.p90)} | {fmt_s(s.total.mean)} | "
             f"{est}{s.out_tokens.mean:.0f} | {fmt_n(s.tps.mean)} | {s.ttft.cv * 100:.0f}% | {fmt_cost(s.cost_total)} |"
         )
+    lines.extend(
+        [
+            "",
+            "| 目标 | 首次成功率 | 首个文本 | TTFT P95 | 整体 tok/s | TTFT 基线差 | 总耗时基线差 |",
+            "|---|---|---|---|---|---|---|",
+        ]
+    )
+    for s in summaries:
+        delta = lambda v: "-" if v is None else f"{v * 1000:+.0f}ms"
+        lines.append(
+            f"| {s.label} | {s.first_pass:.1%} | {fmt_s(s.ttft_text.mean)} | {fmt_s(s.ttft.p95)} | {s.overall_tps.mean:.1f} | {delta(s.ttft_vs_base)} | {delta(s.total_vs_base)} |"
+        )
+    lines.extend(["", *meta.get("notes", [])])
     errs = [(s.label, m, n) for s in summaries for m, n in s.errors.items()]
     if errs:
         lines += ["", "## 错误", ""]
@@ -400,15 +573,89 @@ def export(path: str, meta: Dict[str, Any], summaries: List[Summary], results: L
     p = path.lower()
     if p.endswith(".json"):
         content = json.dumps(build_payload(meta, summaries, results), ensure_ascii=False, indent=2)
+    elif p.endswith(".html"):
+        content = to_html(meta, summaries)
     elif p.endswith(".csv"):
         content = to_csv(results)
     elif p.endswith(".md") or p.endswith(".markdown"):
         content = to_markdown(meta, summaries)
     else:
-        raise ValueError(f"不支持的导出格式: {path}（支持 .json / .csv / .md）")
+        raise ValueError(f"不支持的导出格式: {path}（支持 .json / .csv / .md / .html）")
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(content)
 
 
 def now_str() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def experiment(opts, targets, save_text):
+    import hashlib
+
+    params = {
+        k: getattr(opts, k)
+        for k in (
+            "prompt",
+            "system",
+            "rounds",
+            "duration",
+            "concurrency",
+            "temperature",
+            "max_tokens",
+            "stream",
+            "warmup",
+            "timeout",
+            "interval",
+            "retries",
+            "order",
+        )
+    }
+    params.update(insecure=not opts.verify_ssl, max_requests=opts.budget.maximum, budget=opts.budget.limit)
+
+    def digest(data):
+        return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:20]
+
+    fingerprints = {
+        t.label: digest([params, t.provider, t.base_url, t.extra_body, opts.proxy]) for t in targets
+    }
+    evidence = {k: digest(v) if k in ("prompt", "system") else v for k, v in params.items()}
+    if not save_text:
+        params.pop("prompt")
+        params.pop("system")
+    return dict(
+        options=params,
+        conditions=evidence,
+        fingerprints=fingerprints,
+        selections=[{"endpoint": t.name, "model": t.model} for t in targets],
+        save_text=save_text,
+    )
+
+
+def to_html(meta, summaries):
+    from html import escape
+
+    rows = []
+    for line in to_markdown(meta, summaries).splitlines():
+        if line.startswith("|---"):
+            continue
+        if line.startswith("|"):
+            tag = "th" if line.startswith(("| #", "| 目标")) else "td"
+            if tag == "th":
+                rows.append("<table>")
+            rows.append(
+                "<tr>"
+                + "".join(f"<{tag}>{escape(v.strip())}</{tag}>" for v in line.strip("|").split("|"))
+                + "</tr>"
+            )
+        else:
+            if rows and rows[-1].endswith("</tr>"):
+                rows.append("</table>")
+            if line:
+                rows.append("<p>" + escape(line.lstrip("#- ")) + "</p>")
+    if rows and rows[-1].endswith("</tr>"):
+        rows.append("</table>")
+    return """<!DOCTYPE html><meta charset="utf-8"><title>apitest · 测速报告</title>
+    <style>body{font:14px/1.6 system-ui;margin:4%;color:#253831}b{color:#106952}
+    table{width:100%;border-collapse:collapse;margin:24px 0;font:13px monospace}
+    th,td{padding:10px;text-align:left;border-bottom:1px solid #ccc}th{background:#eef5f0}
+    @media print{body{margin:0}th,td{padding:4px}}</style><b>apitest</b> · USD 费用为估算值""" + "".join(rows)

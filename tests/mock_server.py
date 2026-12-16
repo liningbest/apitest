@@ -2,12 +2,12 @@
 
 用法: python tests/mock_server.py [port] [--ttft 0.15] [--chunk-delay 0.02] [--chunks 40] [--fail-rate 0]
 """
+
 from __future__ import annotations
 
 import argparse
 import json
 import random
-import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -36,6 +36,7 @@ OPTS = {"ttft": 0.15, "chunk_delay": 0.02, "chunks": 40, "fail_rate": 0.0}
 def _text_for(body):
     """请求里没有中文就用英文回答，便于不同语言的演示。"""
     import re
+
     blob = json.dumps(body, ensure_ascii=False)
     return TEXT if re.search(r"[\u4e00-\u9fff]", blob) else TEXT_EN
 
@@ -43,7 +44,7 @@ def _text_for(body):
 def _chunks(n, text=None):
     text = text or TEXT
     step = max(1, len(text) // n)
-    return [text[i:i + step] for i in range(0, len(text), step)][:n]
+    return [text[i : i + step] for i in range(0, len(text), step)][:n]
 
 
 class H(BaseHTTPRequestHandler):
@@ -74,12 +75,72 @@ class H(BaseHTTPRequestHandler):
         if self.path.endswith("/models"):
             if "v1beta" in self.path:
                 return self._json(200, {"models": [{"name": "models/gemini-mock", "displayName": "Gemini Mock"}]})
-            return self._json(200, {"object": "list", "data": [{"id": "mock-fast", "object": "model", "created": 1700000000, "owned_by": "mock"}, {"id": "mock-slow", "owned_by": "mock"}]})
+            return self._json(
+                200,
+                {
+                    "object": "list",
+                    "data": [
+                        {"id": "mock-fast", "object": "model", "created": 1700000000, "owned_by": "mock"},
+                        {"id": "mock-slow", "owned_by": "mock"},
+                    ],
+                },
+            )
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        raw = self.rfile.read(n)
+        if self.path.endswith("/audio/transcriptions"):
+            return self._json(200, {"text": "hello"})
+        body = json.loads(raw or b"{}")
+        if self.path.endswith("/audio/speech"):
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.end_headers()
+            self.wfile.write(b"RIFFmock")
+            return
+        if self.path.endswith("/embeddings"):
+            return self._json(200, {"data": [{"embedding": [1, 2]}]})
+        if self.path.endswith("/rerank"):
+            return self._json(200, {"results": [{"index": 1}]})
+        if self.path.endswith("/images/generations"):
+            return self._json(200, {"data": [{"b64_json": "bW9jaw=="}]})
+        if self.path.endswith("/responses"):
+            output = {"type": "message", "content": [{"type": "output_text", "text": "Hello world"}]}
+            response = {
+                "status": "completed",
+                "model": body["model"],
+                "output": [output],
+                "usage": {"input_tokens": 10, "output_tokens": 2},
+            }
+            if not body.get("stream"):
+                return self._json(200, response)
+            self._sse_start()
+            for word in ["Hello", " world"]:
+                self._sse({"type": "response.output_text.delta", "delta": word})
+                time.sleep(0.06)
+            return self._sse({"type": "response.completed", "response": response})
+        if self.path.endswith("/chat/completions") and not body.get("stream"):
+            import re
+
+            content = json.dumps(body["messages"])
+            match = re.search(r"[a-f0-9]{8}", content)
+            if "data:image/png;base64," in content:
+                import base64, zlib
+
+                png = base64.b64decode(content.split("base64,")[1].split('"')[0])
+                raw = zlib.decompress(png[41 : 41 + int.from_bytes(png[33:37], "big")])
+                return self._json(
+                    200, {"choices": [{"message": {"content": ["red", "green", "blue"][raw[1:4].index(255)]}}]}
+                )
+            if match:
+                code = match.group()
+                msg = {"content": code}
+                if body.get("tools"):
+                    msg = {"tool_calls": [{"function": {"name": "echo", "arguments": json.dumps({"code": code})}}]}
+                if body.get("response_format"):
+                    msg = {"content": json.dumps({"code": code})}
+                return self._json(200, {"choices": [{"message": msg}]})
         if random.random() < OPTS["fail_rate"]:
             return self._json(502, {"error": {"message": "upstream request timeout", "type": "server_error"}})
         model = body.get("model") or self.path.split("/models/")[-1].split(":")[0]
@@ -98,11 +159,32 @@ class H(BaseHTTPRequestHandler):
         time.sleep(OPTS["ttft"] * mult)
         if not body.get("stream"):
             time.sleep(OPTS["chunk_delay"] * mult * len(chunks))
-            return self._json(200, {"choices": [{"message": {"role": "assistant", "content": "".join(chunks)}}],
-                                    "usage": {"prompt_tokens": 30, "completion_tokens": len(chunks) * 4}})
+            return self._json(
+                200,
+                {
+                    "choices": [{"message": {"role": "assistant", "content": "".join(chunks)}}],
+                    "usage": {"prompt_tokens": 30, "completion_tokens": len(chunks) * 4},
+                },
+            )
         self._sse_start()
+        if body.get("messages", [{}])[-1].get("content") == "Output only the exact string OK":
+            return self._sse(
+                {"model": body.get("model"), "choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}
+            )
+        if body.get("model") == "mock-incomplete":
+            return self._sse({"choices": [{"delta": {"content": "partial"}}]})
+        if body.get("model") == "mock-reasoning":
+            return self._sse(
+                {"choices": [{"delta": {"reasoning_content": "thinking"}, "finish_reason": "length"}]}
+            )
         for i, c in enumerate(chunks):
-            self._sse({"id": "x", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": c}, "finish_reason": None}]})
+            self._sse(
+                {
+                    "id": "x",
+                    "object": "chat.completion.chunk",
+                    "choices": [{"index": 0, "delta": {"content": c}, "finish_reason": None}],
+                }
+            )
             time.sleep(OPTS["chunk_delay"] * mult)
         self._sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
         self._sse({"choices": [], "usage": {"prompt_tokens": 30, "completion_tokens": len(chunks) * 4}})
@@ -113,16 +195,38 @@ class H(BaseHTTPRequestHandler):
         time.sleep(OPTS["ttft"] * mult)
         if not body.get("stream"):
             time.sleep(OPTS["chunk_delay"] * mult * len(chunks))
-            return self._json(200, {"type": "message", "content": [{"type": "text", "text": "".join(chunks)}],
-                                    "usage": {"input_tokens": 30, "output_tokens": len(chunks) * 4}})
+            return self._json(
+                200,
+                {
+                    "type": "message",
+                    "content": [{"type": "text", "text": "".join(chunks)}],
+                    "usage": {"input_tokens": 30, "output_tokens": len(chunks) * 4},
+                },
+            )
         self._sse_start()
-        self._sse({"type": "message_start", "message": {"usage": {"input_tokens": 30, "output_tokens": 1}}}, "message_start")
-        self._sse({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}, "content_block_start")
+        self._sse(
+            {"type": "message_start", "message": {"usage": {"input_tokens": 30, "output_tokens": 1}}},
+            "message_start",
+        )
+        self._sse(
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            "content_block_start",
+        )
         for c in chunks:
-            self._sse({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": c}}, "content_block_delta")
+            self._sse(
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": c}},
+                "content_block_delta",
+            )
             time.sleep(OPTS["chunk_delay"] * mult)
         self._sse({"type": "content_block_stop", "index": 0}, "content_block_stop")
-        self._sse({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": len(chunks) * 4}}, "message_delta")
+        self._sse(
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": len(chunks) * 4},
+            },
+            "message_delta",
+        )
         self._sse({"type": "message_stop"}, "message_stop")
 
     # ---- gemini
@@ -130,12 +234,18 @@ class H(BaseHTTPRequestHandler):
         time.sleep(OPTS["ttft"] * mult)
         if "streamGenerateContent" not in self.path:
             time.sleep(OPTS["chunk_delay"] * mult * len(chunks))
-            return self._json(200, {"candidates": [{"content": {"parts": [{"text": "".join(chunks)}], "role": "model"}}],
-                                    "usageMetadata": {"promptTokenCount": 30, "candidatesTokenCount": len(chunks) * 4}})
+            return self._json(
+                200,
+                {
+                    "candidates": [{"content": {"parts": [{"text": "".join(chunks)}], "role": "model"}}],
+                    "usageMetadata": {"promptTokenCount": 30, "candidatesTokenCount": len(chunks) * 4},
+                },
+            )
         self._sse_start()
         for i, c in enumerate(chunks):
             obj = {"candidates": [{"content": {"parts": [{"text": c}], "role": "model"}}]}
             if i == len(chunks) - 1:
+                obj["candidates"][0]["finishReason"] = "STOP"
                 obj["usageMetadata"] = {"promptTokenCount": 30, "candidatesTokenCount": len(chunks) * 4}
             self._sse(obj)
             time.sleep(OPTS["chunk_delay"] * mult)
@@ -151,7 +261,10 @@ def main():
     a = ap.parse_args()
     OPTS.update(ttft=a.ttft, chunk_delay=a.chunk_delay, chunks=a.chunks, fail_rate=a.fail_rate)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), H)
-    print(f"mock server on http://127.0.0.1:{a.port}  (openai: /v1/chat/completions, anthropic: /v1/messages, gemini: /v1beta/...)", flush=True)
+    print(
+        f"mock server on http://127.0.0.1:{a.port}  (openai: /v1/chat/completions, anthropic: /v1/messages, gemini: /v1beta/...)",
+        flush=True,
+    )
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

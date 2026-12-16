@@ -1,0 +1,367 @@
+nav {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.top-r,
+#lang-sel {
+  flex: none;
+  white-space: nowrap;
+}
+#lang-sel {
+  width: auto;
+  min-width: 88px;
+}
+#page-sel {
+  display: none;
+}
+@media (min-width: 760px) and (max-width: 1319px) {
+  .top-in {
+    flex-wrap: wrap;
+    height: 82px;
+    gap: 0;
+    padding-inline: 14px;
+  }
+  .top-in nav {
+    order: 1;
+    flex-basis: 100%;
+    height: 38px;
+    justify-content: space-between;
+  }
+  .top-in nav a {
+    padding-inline: 6px;
+  }
+  .top-in .top-r {
+    height: 44px;
+  }
+  main .page[data-page='run'] .page-h {
+    top: 82px;
+  }
+}
+@media (max-width: 759px) {
+  .top-in nav {
+    display: none;
+  }
+  #page-sel {
+    display: block;
+    align-self: center;
+    flex: 0 1 150px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+}
+nav a {
+  flex: none;
+  white-space: nowrap;
+}
+.page,
+.grid-2 > *,
+.grid-3 > *,
+.grid-4 > *,
+.grid-live > *,
+.charts > *,
+.card,
+.chart,
+.row > *,
+.page-actions,
+.ep-card,
+.kpi,
+.po,
+.lc,
+.tw,
+.page-h > *,
+input,
+select {
+  min-width: 0;
+  max-width: 100%;
+}
+.page-h {
+  align-items: center;
+}
+.page-h .sub {
+  max-width: 65ch;
+}
+.card {
+  overflow-wrap: anywhere;
+}
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--surface);
+}
+.row > label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.row > label:has(.input, .select) {
+  flex-flow: column;
+  align-items: flex-start;
+  flex: 1;
+  min-width: 105px;
+}
+.row > label .select {
+  width: 100%;
+}
+#mon-form,
+#batch,
+.card-b > .row:has(label) {
+  align-items: end;
+}
+.page[data-page='run'] .page-h {
+  position: sticky;
+  top: 46px;
+  z-index: 4;
+  background: var(--bg);
+  padding-top: 10px;
+}
+#run-info {
+  padding: 8px 0 15px;
+  overflow-wrap: anywhere;
+}
+#planbar {
+  padding: 9px 14px;
+}
+#effective {
+  margin-left: auto;
+}
+.toolbar {
+  margin: 12px 0;
+  position: relative;
+}
+#cols {
+  margin-left: auto;
+}
+#cols div {
+  position: absolute;
+  right: 0;
+  z-index: 4;
+  max-width: 530px;
+}
+summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--accent);
+  padding: 5px;
+}
+#summary > table > tbody > tr.click > td:nth-child(2),
+#summary > table > thead th:nth-child(2),
+#m-list td:nth-child(2) {
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+  z-index: 1;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tw {
+  overflow: auto;
+}
+.card .tw {
+  max-height: 62vh;
+}
+.ep-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(370px, 100%), 1fr));
+}
+.ep-health {
+  font-size: 12px;
+  color: var(--text-2);
+  margin: 8px 0;
+}
+.ep-health p {
+  margin: 5px 0;
+}
+.ep-card .acts {
+  flex-wrap: wrap;
+}
+#price-grid input {
+  min-width: 72px;
+}
+.check-row {
+  padding: 16px 0;
+}
+.check-row label {
+  cursor: pointer;
+  background: var(--surface-2);
+  padding: 7px 10px;
+  border-radius: 4px;
+}
+.check-row label:has(:checked) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+#lab-tests {
+  padding-top: 16px;
+}
+#lab-out td:last-child,
+.ep-health .r,
+#mon-panel td:last-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#lab-out td:last-child {
+  min-width: 160px;
+}
+.heat {
+  display: grid;
+  grid-template-columns: 44px repeat(24, minmax(20px, 1fr));
+  gap: 3px;
+  padding: 14px;
+  width: 100%;
+  min-width: 740px;
+  font: 11px var(--mono);
+  text-align: center;
+}
+.heat span {
+  height: 22px;
+  background: var(--surface-2);
+  border-radius: 2px;
+}
+.heat .bad {
+  background: var(--red);
+}
+.heat .fast {
+  background: #46ab8d;
+}
+.heat .medium {
+  background: #eec75c;
+}
+.heat .slow {
+  background: #e69347;
+}
+.track {
+  display: flex;
+  height: 10px;
+  gap: 1px;
+  margin-bottom: 10px;
+}
+.track i {
+  border-radius: 1px;
+}
+@media (max-width: 900px) {
+  .top-in {
+    overflow: visible;
+  }
+  .top-r {
+    display: flex;
+    gap: 5px;
+  }
+  #cfg-status,
+  #run-indicator,
+  #theme-btn {
+    display: none;
+  }
+  main {
+    padding: 12px;
+  }
+  .page-h .sub {
+    display: none;
+  }
+  .page-h {
+    gap: 8px;
+  }
+  .page[data-page='run'] .page-h {
+    padding: 8px 0;
+  }
+  .page-actions {
+    gap: 5px;
+  }
+  .page-actions .btn {
+    padding: 6px 8px;
+  }
+  .grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .podium {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .card-b {
+    padding: 12px;
+  }
+  .card-h {
+    padding: 10px;
+  }
+  .card-h .row {
+    max-width: 100%;
+  }
+  #scenarios {
+    flex-wrap: wrap;
+  }
+  #scenarios button {
+    padding: 5px 7px;
+  }
+  #planbar {
+    flex-wrap: wrap;
+  }
+  #effective {
+    margin: 0;
+  }
+  .brand span,
+  kbd {
+    display: none;
+  }
+  .grid-2,
+  .grid-live,
+  .charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chart {
+    height: 230px;
+  }
+  #m-list td:nth-child(2),
+  #summary > table > tbody > tr.click > td:nth-child(2) {
+    max-width: 140px;
+  }
+  .ep-card .acts {
+    flex-wrap: wrap;
+  }
+  .live-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.badge-responses {
+  color: var(--blue);
+}
+#lab-ep,
+#lab-model,
+#mon-ep,
+#mon-model {
+  width: 100%;
+}
+#lab-items label,
+#lab-aux label {
+  min-height: 34px;
+}
+#batch > label {
+  flex: 0 1 136px;
+}
+#limits p {
+  grid-column: 1/-1;
+  margin: 0 0 8px;
+}
+#limits + .row {
+  margin-bottom: 14px;
+}
+#s-currency {
+  max-width: 135px;
+}
+#home-data .chart {
+  border: 0;
+}
+@media (max-width: 900px) {
+  .kpi:nth-child(5) {
+    grid-column: 1/-1;
+    border-top: 1px solid var(--border);
+  }
+}

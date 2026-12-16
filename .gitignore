@@ -9,3 +9,7 @@ apitest.yaml
 apitest.yml
 results/
 *.local.*
+.ruff_cache/
+node_modules/
+*.sqlite3*
+apitest-backup*.yaml

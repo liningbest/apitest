@@ -1,4 +1,5 @@
 """命令行入口。"""
+
 from __future__ import annotations
 
 import argparse
@@ -17,9 +18,18 @@ from rich.panel import Panel
 from rich.table import Table
 
 from . import __version__
+from .budget import Budget, LimitReached
 from .config import EXAMPLE_CONFIG, find_config, load_config, resolve_targets
-from .history import clear as history_clear, find_run, load_pings, load_runs, make_ping_record, save_ping, save_run
-from .metrics import Stats, Summary, summarize
+from .history import (
+    clear as history_clear,
+    find_run,
+    load_pings,
+    load_runs,
+    make_ping_record,
+    save_ping,
+    save_run,
+)
+from .metrics import Summary, summarize
 from .netcheck import ping_once
 from .prompts import PRESETS, describe_presets
 from .providers import PROVIDERS, Target, auth_headers, models_url, parse_models
@@ -31,10 +41,10 @@ from .report import (
     details_table,
     errors_panel,
     export,
-    fmt_cost,
     fmt_n,
     fmt_s,
     legend_text,
+    lab_report,
     now_str,
     ranking_panel,
     sort_summaries,
@@ -54,13 +64,22 @@ err_console = Console(stderr=True)
 
 def _add_target_args(p: argparse.ArgumentParser, need_model: bool = True) -> None:
     g = p.add_argument_group("目标选择")
-    g.add_argument("-e", "--endpoint", action="append", default=[], metavar="NAME[:m1,m2]", help="配置文件中的端点名，可多次；冒号后可指定模型")
+    g.add_argument(
+        "-e",
+        "--endpoint",
+        action="append",
+        default=[],
+        metavar="NAME[:m1,m2]",
+        help="配置文件中的端点名，可多次；冒号后可指定模型",
+    )
     g.add_argument("--all", action="store_true", help="测试配置文件中的全部端点")
     g.add_argument("--url", help="临时指定 base_url（如 https://api.openai.com/v1）")
     g.add_argument("--key", help="临时指定 API Key（也可用环境变量 APITEST_API_KEY）")
     if need_model:
         g.add_argument("-m", "--model", help="模型名，逗号分隔可多个；对 -e 端点则覆盖其 models")
-    g.add_argument("-p", "--provider", choices=("auto",) + PROVIDERS, default=None, help="API 风格，默认自动识别")
+    g.add_argument(
+        "-p", "--provider", choices=("auto",) + PROVIDERS, default=None, help="API 风格，默认自动识别"
+    )
     g.add_argument("--name", help="--url 目标的显示名称")
     g.add_argument("-H", "--header", action="append", default=[], metavar="K:V", help="附加请求头，可多次")
     g.add_argument("--extra-body", metavar="JSON", help="合并进请求体的 JSON，如 '{\"temperature\":0}'")
@@ -88,19 +107,35 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     # run
-    r = sub.add_parser("run", help="执行测速", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="提示词预设:\n" + describe_presets())
+    r = sub.add_parser(
+        "run",
+        help="执行测速",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="提示词预设:\n" + describe_presets(),
+    )
     _add_target_args(r)
     g = r.add_argument_group("负载")
     g.add_argument("-n", "--rounds", type=int, help="每个模型请求次数（默认 3）")
     g.add_argument("-c", "--concurrency", type=int, help="并发数（默认 1）")
+    g.add_argument("--budget", type=float, help="本次估算费用上限 USD")
+    g.add_argument("--max-requests", type=int, help="总请求上限，含预热和重试")
     g.add_argument("--warmup", type=int, help="预热请求数，不计入统计（默认 0）")
     g.add_argument("--duration", type=float, metavar="SEC", help="持续压测秒数，设置后忽略 -n")
     g.add_argument("--interval", type=float, help="每次请求之间的间隔秒数")
     g.add_argument("--timeout", type=float, help="单次请求超时秒数（默认 120）")
     g.add_argument("--retries", type=int, help="失败重试次数（默认 0）")
-    g.add_argument("--order", choices=("interleaved", "sequential", "parallel"), default=None, help="多目标执行顺序：interleaved 交替轮询（默认，摊平时间漂移）/ sequential 逐个 / parallel 全部并行")
+    g.add_argument(
+        "--order",
+        choices=("interleaved", "sequential", "parallel"),
+        default=None,
+        help="多目标执行顺序：interleaved 交替轮询（默认，摊平时间漂移）/ sequential 逐个 / parallel 全部并行",
+    )
     g.add_argument("--parallel-targets", action="store_true", help="等价于 --order parallel")
-    g.add_argument("--baseline", metavar="端点/模型", help="把某个目标设为基线（如直连上游），报告中给出其余目标相对它的 TTFT / 总耗时增量")
+    g.add_argument(
+        "--baseline",
+        metavar="端点/模型",
+        help="把某个目标设为基线（如直连上游），报告中给出其余目标相对它的 TTFT / 总耗时增量",
+    )
     g.add_argument("--http2", action="store_true", help="启用 HTTP/2（需安装 h2）")
     g = r.add_argument_group("请求内容")
     g.add_argument("--preset", choices=list(PRESETS), help="提示词预设（默认 medium）")
@@ -111,15 +146,59 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--temperature", type=float)
     g.add_argument("--no-stream", action="store_true", help="非流式请求（无法测 TTFT）")
     g = r.add_argument_group("输出")
-    g.add_argument("--sort", choices=("ttft", "tps", "total", "success", "cost", "none"), default="none", help="汇总表排序")
+    g.add_argument(
+        "--sort",
+        choices=("ttft", "tps", "total", "success", "cost", "none"),
+        default="none",
+        help="汇总表排序",
+    )
     g.add_argument("-d", "--details", action="store_true", help="显示逐次请求明细")
     g.add_argument("-v", "--verbose", action="store_true", help="实时打印每次请求结果")
     g.add_argument("--show-output", action="store_true", help="显示模型输出预览")
-    g.add_argument("--export", action="append", default=[], metavar="FILE", help="导出结果，按扩展名 .json/.csv/.md，可多次")
+    g.add_argument(
+        "--export",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="导出结果，按扩展名 .json/.csv/.md/.html，可多次",
+    )
     g.add_argument("--json", action="store_true", help="以 JSON 输出到 stdout（便于脚本处理）")
     g.add_argument("-q", "--quiet", action="store_true", help="不显示实时看板")
     g.add_argument("--tag", help="给本次测试打标签（写入历史）")
     g.add_argument("--no-history", action="store_true", help="不写入历史记录")
+
+    lab = sub.add_parser("lab", help="接口体检、协议对比、批量检测、一致性与阶梯压测")
+    _add_target_args(lab)
+    lab.add_argument(
+        "--mode",
+        choices=("inspect", "protocols", "batch", "consistency", "ladder"),
+        default="inspect",
+        help="体检（默认）、四协议对比、逐模型批测、一致性或阶梯压测",
+    )
+    lab.add_argument("--checks", help="inspect 检测项，逗号分隔，例如 models,stream,tool,json,context")
+    lab.add_argument("--steps", default="1,2,4,8", help="ladder 的并发档位，默认 1,2,4,8")
+    lab.add_argument(
+        "--stop-rate", type=int, default=20, help="阶梯失败率达到此百分比后停止，范围 1–100，默认 20"
+    )
+    lab.add_argument(
+        "--repeat", type=int, default=3, help="协议或一致性检测轮数，阶梯每档请求数为并发数乘此值，默认 3"
+    )
+    lab.add_argument(
+        "--context", type=int, default=4096, help="context 召回检测的重复词数，范围 64–131072，默认 4096"
+    )
+    lab.add_argument(
+        "--tokens",
+        type=int,
+        default=128,
+        help="除 inspect 外每次生成的输出 token 上限，范围 1–8192，默认 128",
+    )
+    lab.add_argument("--max-requests", type=int, help="整次任务请求数上限，未配置时默认 100")
+    lab.add_argument("--budget", type=float, help="本次费用估算上限（美元），与配置上限取较低值")
+    lab.add_argument("--unit-price", type=float, help="专用接口每次请求的估算单价（美元）")
+    lab.add_argument("--audio", type=Path, help="transcribe 检测用的 WAV 或 MP3，最多 5 MB")
+    lab.add_argument("--prompt", help="除 inspect 外使用的自定义提示词")
+    lab.add_argument("--expected", help="consistency 期望的完整回答，默认 OK")
+    lab.add_argument("--json", action="store_true", help="输出机器可读 JSON，默认以表格展示")
 
     # models
     m = sub.add_parser("models", help="列出端点可用模型")
@@ -240,7 +319,13 @@ def cmd_run(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
     opts = RunOptions(
         prompt=prompt,
         system=pick(args.system, d.get("system")),
-        max_tokens=int(pick(args.max_tokens, d.get("max_tokens") if preset_label != preset_name or d.get("max_tokens") else None, preset["max_tokens"])),
+        max_tokens=int(
+            pick(
+                args.max_tokens,
+                d.get("max_tokens") if preset_label != preset_name or d.get("max_tokens") else None,
+                preset["max_tokens"],
+            )
+        ),
         temperature=pick(args.temperature, d.get("temperature")),
         stream=not args.no_stream and bool(pick(d.get("stream"), default=True)),
         rounds=int(pick(args.rounds, d.get("rounds"), default=3)),
@@ -255,6 +340,8 @@ def cmd_run(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
         verify_ssl=not args.insecure,
         proxy=pick(args.proxy, d.get("proxy"), os.environ.get("APITEST_PROXY")),
         http2=args.http2,
+        budget=Budget.from_settings(vars(args), d),
+        max_parallel=int(d.get("max_parallel") or 64),
     )
     if opts.rounds <= 0 and not opts.duration:
         raise ValueError("-n 必须大于 0")
@@ -273,7 +360,9 @@ def cmd_run(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
     interrupted = False
 
     async def go():
-        return await run_all(targets, opts, on_result=board.on_result, on_target_start=lambda t: board.start_target(t.label))
+        return await run_all(
+            targets, opts, on_result=board.on_result, on_target_start=lambda t: board.start_target(t.label)
+        )
 
     try:
         if ui and not args.quiet:
@@ -281,6 +370,9 @@ def cmd_run(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
                 asyncio.run(go())
         else:
             asyncio.run(go())
+    except LimitReached as exc:
+        interrupted = True
+        err_console.print(f"[yellow]{exc}[/]")
     except KeyboardInterrupt:
         interrupted = True
         err_console.print("\n[yellow]已中断，展示已完成部分的结果…[/]")
@@ -295,6 +387,10 @@ def cmd_run(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
     elapsed = time.time() - started
     meta = {
         "time": now_str(),
+        "save_text": d.get("save_text", True),
+        "notes": comparability_notes(summaries),
+        "budget": opts.budget.summary(),
+        "source": "cli",
         "elapsed": round(elapsed, 2),
         "preset": preset_label,
         "prompt_chars": len(prompt),
@@ -314,13 +410,18 @@ def cmd_run(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
         "version": __version__,
     }
 
+    from .report import experiment
+
+    meta.update(experiment(opts, targets, d.get("save_text", True)))
     if not summaries:
         err_console.print("[red]没有任何结果。[/]")
         return 1
 
     if ui:
         console.print()
-        console.print(summary_table(summaries, title=f"测速汇总  ({len(results)} 次请求，用时 {elapsed:.1f}s)"))
+        console.print(
+            summary_table(summaries, title=f"测速汇总  ({len(results)} 次请求，用时 {elapsed:.1f}s)")
+        )
         console.print(legend_text())
         for note in comparability_notes(summaries):
             console.print(f"[yellow]⚠ {note}[/]")
@@ -340,7 +441,9 @@ def cmd_run(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
 
     if not args.no_history:
         try:
-            run_id = save_run(meta, [s.to_dict() for s in summaries], [r.to_dict() for r in results if not r.warmup])
+            run_id = save_run(
+                meta, [s.to_dict() for s in summaries], [r.to_dict() for r in results if not r.warmup]
+            )
             if ui:
                 console.print(f"[dim]历史记录 ID: {run_id}（apitest history --show {run_id[:15]}）[/]")
         except OSError as e:
@@ -359,18 +462,62 @@ def _print_run_header(targets: List[Target], opts: RunOptions, preset_label: Opt
     tb = Table(box=box.SIMPLE, show_header=False, pad_edge=False)
     tb.add_column(style="bold cyan")
     tb.add_column()
-    tb.add_row("目标", "\n".join(f"{t.label}  [dim]({t.provider} · {t.base_url or '默认'})[/]" for t in targets))
+    tb.add_row(
+        "目标", "\n".join(f"{t.label}  [dim]({t.provider} · {t.base_url or '默认'})[/]" for t in targets)
+    )
     load = f"持续 {opts.duration:g}s" if opts.duration else f"{opts.rounds} 次/模型"
-    order_name = {"interleaved": "交替轮询", "sequential": "逐个目标", "parallel": "全部并行"}.get("parallel" if opts.parallel_targets else opts.order, opts.order)
-    tb.add_row("负载", f"{load}，并发 {opts.concurrency}，预热 {opts.warmup}，超时 {opts.timeout:g}s" + ("，重试 " + str(opts.retries) if opts.retries else "") + (f"，{order_name}" if len(targets) > 1 else ""))
-    tb.add_row("请求", f"预设 {preset_label or '自定义'}，max_tokens={opts.max_tokens}，{'流式' if opts.stream else '非流式'}" + (f"，temperature={opts.temperature}" if opts.temperature is not None else "") + ("，含 system" if opts.system else ""))
-    tb.add_row("提示词", f"[dim]{opts.prompt[:100].replace(chr(10), ' ')}{'…' if len(opts.prompt) > 100 else ''}[/]")
+    order_name = {"interleaved": "交替轮询", "sequential": "逐个目标", "parallel": "全部并行"}.get(
+        "parallel" if opts.parallel_targets else opts.order, opts.order
+    )
+    tb.add_row(
+        "负载",
+        f"{load}，并发 {opts.concurrency}，预热 {opts.warmup}，超时 {opts.timeout:g}s"
+        + ("，重试 " + str(opts.retries) if opts.retries else "")
+        + (f"，{order_name}" if len(targets) > 1 else ""),
+    )
+    tb.add_row(
+        "请求",
+        f"预设 {preset_label or '自定义'}，max_tokens={opts.max_tokens}，{'流式' if opts.stream else '非流式'}"
+        + (f"，temperature={opts.temperature}" if opts.temperature is not None else "")
+        + ("，含 system" if opts.system else ""),
+    )
+    tb.add_row(
+        "提示词", f"[dim]{opts.prompt[:100].replace(chr(10), ' ')}{'…' if len(opts.prompt) > 100 else ''}[/]"
+    )
     console.print(Panel(tb, title=f"apitest {__version__}", border_style="cyan", expand=False))
 
 
 # ---------------------------------------------------------------------------
 # models
 # ---------------------------------------------------------------------------
+
+
+def cmd_lab(args, cfg):
+    from .lab import options, evaluate
+
+    targets = get_targets(args, cfg)
+    body = vars(args).copy()
+    if args.checks:
+        body["checks"] = [k.strip() for k in args.checks.split(",") if k.strip()]
+    if args.audio:
+        import base64
+
+        if args.audio.stat().st_size > 5_000_000:
+            raise ValueError("音频超过 5 MB")
+        body["audio"] = base64.b64encode(args.audio.read_bytes()).decode()
+    opts = options(body, cfg.get("defaults") or {})
+    rows = []
+    reason = ""
+    try:
+        asyncio.run(evaluate(targets, body, opts, rows))
+    except LimitReached as exc:
+        reason = str(exc)
+    result = dict(rows=rows, budget=opts.budget.summary(), stopped=reason)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        console.print(lab_report(args.mode, rows, result["budget"], reason))
+    return 2 if reason or any(row.get("ok") is False for row in rows) else 0
 
 
 def cmd_models(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
@@ -382,7 +529,12 @@ def cmd_models(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
     for t in targets:
         url = models_url(t)
         try:
-            with httpx.Client(timeout=30, verify=not args.insecure, follow_redirects=True, **({"proxy": args.proxy} if args.proxy else {})) as c:
+            with httpx.Client(
+                timeout=30,
+                verify=not args.insecure,
+                follow_redirects=True,
+                **({"proxy": args.proxy} if args.proxy else {}),
+            ) as c:
                 t0 = time.perf_counter()
                 resp = c.get(url, headers=auth_headers(t))
                 dt = time.perf_counter() - t0
@@ -399,7 +551,11 @@ def cmd_models(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
         all_out[t.name] = models
         if args.json:
             continue
-        tb = Table(title=f"{t.name}  [dim]{url}  ({len(models)} 个模型，{dt * 1000:.0f}ms)[/]", box=box.SIMPLE_HEAD, header_style="bold cyan")
+        tb = Table(
+            title=f"{t.name}  [dim]{url}  ({len(models)} 个模型，{dt * 1000:.0f}ms)[/]",
+            box=box.SIMPLE_HEAD,
+            header_style="bold cyan",
+        )
         tb.add_column("模型 ID")
         tb.add_column("名称 / 所有者", style="dim")
         tb.add_column("创建", style="dim")
@@ -424,17 +580,43 @@ def cmd_ping_history(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
     recs = load_pings(None, None)
     if names:
         recs = [r for r in recs if r.get("endpoint") in names]
-    recs = recs[-args.last:]
+    recs = recs[-args.last :]
     if not recs:
         console.print("[dim]暂无诊断历史[/]")
         return 0
     tb = Table(title=f"诊断历史（最近 {len(recs)} 条）", box=box.ROUNDED, header_style="bold cyan")
-    for col, just in (("时间", "left"), ("端点", "left"), ("IP", "left"), ("DNS", "right"), ("TCP", "right"), ("TLS", "right"), ("HTTP 均值", "right"), ("HTTP 最大", "right"), ("成功", "right"), ("状态", "left")):
+    for col, just in (
+        ("时间", "left"),
+        ("端点", "left"),
+        ("IP", "left"),
+        ("DNS", "right"),
+        ("TCP", "right"),
+        ("TLS", "right"),
+        ("HTTP 均值", "right"),
+        ("HTTP 最大", "right"),
+        ("成功", "right"),
+        ("状态", "left"),
+    ):
         tb.add_column(col, justify=just)
     for r in recs:
         a = r.get("avg") or {}
-        status = styled(f"HTTP {r['status']}", "green" if r["status"] < 400 else "yellow") if r.get("status") else styled((r.get("error") or "")[:40], "red")
-        tb.add_row(r["time"], r["endpoint"], r.get("ip", ""), fmt_s(a.get("dns", 0)), fmt_s(a.get("tcp", 0)), fmt_s(a.get("tls", 0)), styled(fmt_s(a.get("http", 0)), color_ttft(a.get("http", 0))), fmt_s(r.get("http_max", 0)), styled(f"{r['ok']}/{r['n']}", color_rate(r["ok"] / r["n"] if r["n"] else 0)), status)
+        status = (
+            styled(f"HTTP {r['status']}", "green" if r["status"] < 400 else "yellow")
+            if r.get("status")
+            else styled((r.get("error") or "")[:40], "red")
+        )
+        tb.add_row(
+            r["time"],
+            r["endpoint"],
+            r.get("ip", ""),
+            fmt_s(a.get("dns", 0)),
+            fmt_s(a.get("tcp", 0)),
+            fmt_s(a.get("tls", 0)),
+            styled(fmt_s(a.get("http", 0)), color_ttft(a.get("http", 0))),
+            fmt_s(r.get("http_max", 0)),
+            styled(f"{r['ok']}/{r['n']}", color_rate(r["ok"] / r["n"] if r["n"] else 0)),
+            status,
+        )
     console.print(tb)
     return 0
 
@@ -444,7 +626,18 @@ def cmd_ping(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
         return cmd_ping_history(args, cfg)
     targets = get_targets(args, cfg, need_model=False)
     tb = Table(title="连通性诊断", box=box.ROUNDED, header_style="bold cyan")
-    for col, just in (("端点", "left"), ("主机", "left"), ("IP", "left"), ("#", "right"), ("DNS", "right"), ("TCP", "right"), ("TLS", "right"), ("HTTP(models)", "right"), ("状态", "left"), ("服务器", "left")):
+    for col, just in (
+        ("端点", "left"),
+        ("主机", "left"),
+        ("IP", "left"),
+        ("#", "right"),
+        ("DNS", "right"),
+        ("TCP", "right"),
+        ("TLS", "right"),
+        ("HTTP(models)", "right"),
+        ("状态", "left"),
+        ("服务器", "left"),
+    ):
         tb.add_column(col, justify=just)
     rc = 0
     for t in targets:
@@ -452,7 +645,11 @@ def cmd_ping(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
         for i in range(args.rounds):
             r = ping_once(t, timeout=args.timeout, proxy=args.proxy, verify=not args.insecure)
             rows.append(r)
-            status = styled(f"HTTP {r.status}", "green" if r.status < 400 else "yellow") if r.status else styled(r.error[:60], "red")
+            status = (
+                styled(f"HTTP {r.status}", "green" if r.status < 400 else "yellow")
+                if r.status
+                else styled(r.error[:60], "red")
+            )
             if r.error:
                 rc = 1
             tb.add_row(
@@ -470,16 +667,53 @@ def cmd_ping(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
         oks = [r for r in rows if r.ok]
         if not args.no_history:
             try:
-                save_ping(make_ping_record(t.name, models_url(t), [{"host": r.host, "ip": r.ip, "dns": r.dns, "tcp": r.tcp, "tls": r.tls, "http": r.http, "status": r.status, "error": r.error, "server": r.server} for r in rows], source="cli", proxy=args.proxy))
+                save_ping(
+                    make_ping_record(
+                        t.name,
+                        models_url(t),
+                        [
+                            {
+                                "host": r.host,
+                                "ip": r.ip,
+                                "dns": r.dns,
+                                "tcp": r.tcp,
+                                "tls": r.tls,
+                                "http": r.http,
+                                "status": r.status,
+                                "error": r.error,
+                                "server": r.server,
+                            }
+                            for r in rows
+                        ],
+                        source="cli",
+                        proxy=args.proxy,
+                    )
+                )
             except OSError:
                 pass
         if len(rows) > 1:
+
             def avg(attr):
                 vals = [getattr(r, attr) for r in oks if getattr(r, attr) > 0]
                 return sum(vals) / len(vals) if vals else 0
-            tb.add_row("", "", "", "均值", fmt_s(avg("dns")), fmt_s(avg("tcp")), fmt_s(avg("tls")), styled(fmt_s(avg("http")), "bold"), f"{len(oks)}/{len(rows)} 成功", "", style="dim")
+
+            tb.add_row(
+                "",
+                "",
+                "",
+                "均值",
+                fmt_s(avg("dns")),
+                fmt_s(avg("tcp")),
+                fmt_s(avg("tls")),
+                styled(fmt_s(avg("http")), "bold"),
+                f"{len(oks)}/{len(rows)} 成功",
+                "",
+                style="dim",
+            )
     console.print(tb)
-    console.print("[dim]HTTP(models) = 对 /models 接口一次完整 GET 的耗时（含鉴权），可视为该端点的网络 + 网关基础延迟。[/]")
+    console.print(
+        "[dim]HTTP(models) = 对 /models 接口一次完整 GET 的耗时（含鉴权），可视为该端点的网络 + 网关基础延迟。[/]"
+    )
     return rc
 
 
@@ -506,8 +740,10 @@ def cmd_history(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
             print(json.dumps(run, ensure_ascii=False, indent=2))
             return 0
         meta = run["meta"]
-        console.print(f"[bold]{run['id']}[/]  {meta.get('time')}  标签: {meta.get('tag') or '-'}  预设: {meta.get('preset')}  max_tokens={meta.get('max_tokens')}  "
-                      f"轮次={meta.get('rounds') or ('持续 ' + str(meta.get('duration')) + 's')}  并发={meta.get('concurrency')}")
+        console.print(
+            f"[bold]{run['id']}[/]  {meta.get('time')}  标签: {meta.get('tag') or '-'}  预设: {meta.get('preset')}  max_tokens={meta.get('max_tokens')}  "
+            f"轮次={meta.get('rounds') or ('持续 ' + str(meta.get('duration')) + 's')}  并发={meta.get('concurrency')}"
+        )
         summaries = [_summary_from_dict(s) for s in run["summaries"]]
         console.print(summary_table(summaries, title="历史汇总"))
         ep = errors_panel(summaries)
@@ -598,9 +834,22 @@ def cmd_web(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
 def main(argv: Optional[List[str]] = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
-    handlers = {"run": cmd_run, "models": cmd_models, "ping": cmd_ping, "history": cmd_history, "init": cmd_init, "presets": cmd_presets, "web": cmd_web}
+    handlers = {
+        "lab": cmd_lab,
+        "run": cmd_run,
+        "models": cmd_models,
+        "ping": cmd_ping,
+        "history": cmd_history,
+        "init": cmd_init,
+        "presets": cmd_presets,
+        "web": cmd_web,
+    }
     try:
-        cfg = load_config(find_config(args.config)) if args.cmd not in ("init", "web") else {"defaults": {}, "endpoints": {}}
+        cfg = (
+            load_config(find_config(args.config))
+            if args.cmd not in ("init", "web")
+            else {"defaults": {}, "endpoints": {}}
+        )
         rc = handlers[args.cmd](args, cfg)
     except (ValueError, FileNotFoundError) as e:
         err_console.print(f"[red]错误:[/] {e}")

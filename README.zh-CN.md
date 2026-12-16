@@ -21,17 +21,21 @@
 
 `apitest` 就是为这个做的：一条命令或一个本地网页，对任意 OpenAI 兼容 / Anthropic / Gemini 接口发起真实的流式请求，测出 **TTFT、吞吐、总耗时、成功率、卡顿**，多轮统计后给出分位数、波动和排行，并把每次结果存入历史，随时回看趋势。
 
-<p align="center"><img src="docs/screenshots/run.zh.png" width="880" alt="测速页：实时进度卡片、流式输出、TTFT 与吞吐曲线"></p>
+<p align="center"><img src="docs/screenshots/run.zh.png" width="880" alt="测速页的进度卡片和流式输出"></p>
+
+## 0.6 工作区
+
+[完整使用说明与升级注意事项](docs/workbench.zh-CN.md) · 四协议体检、跨站批测、长期监控与阶梯压测均已集成。新建监控或运行测试会消耗上游额度。
 
 ## 特性
 
-- **三类接口一套口径**：OpenAI 兼容（含各类中转 / 代理站）、Anthropic Messages、Google Gemini，按 URL 或 Key 前缀自动识别，流式与非流式都支持。
-- **测得准**：TTFB、TTFT、首个可见文本 token、总耗时、输出 tok/s、流式最大卡顿、思考 tokens、结束原因（是否被 `max_tokens` 截断）。吞吐分母用首个文本 token 之后的时长，不受思考片段是否透传影响。
+- **四类接口一套口径**：OpenAI 兼容（含各类中转 / 代理站）、OpenAI Responses、Anthropic Messages、Google Gemini，可手动指定协议，Responses 请显式选择，流式与非流式都支持。
+- **测得准**：TTFB、TTFT、首个可见文本 token、总耗时、输出 tok/s、流式最大卡顿、思考 tokens、结束原因（是否被 `max_tokens` 截断）。可见文字与整体吞吐分开显示，重试等待计入总时间。
 - **统计而不是单次**：均值 / P50 / P90 / P99 / 最小最大 / 标准差 / 变异系数；样本不足、输出长度不一致、token 为估算时自动提示"这个对比不可信"。
 - **对比实验设计**：多目标默认交替轮询摊平时间漂移；可指定基线目标（如直连上游）直接算出网关开销；估算 token 的目标不参与吞吐排名。
 - **负载模式**：轮次、并发、持续压测、预热、重试、请求间隔，Ctrl+C 随时中断并保留已完成部分。
 - **本地 Web 界面**：端点管理（拉取模型、测试连接、一键快速测试）、实时曲线与流式输出、排行、可排序汇总、逐次明细、历史回看与对比、趋势图、连通诊断、深浅主题。
-- **可留档**：历史记录含每次请求明细；导出 JSON / CSV / Markdown；`--json` 便于脚本处理。
+- **可留档**：历史记录含每次请求明细；导出 JSON / CSV / Markdown / HTML；`--json` 便于脚本处理。
 - **连通诊断**：拆解 DNS / TCP / TLS / HTTP 各阶段延迟并记录历史，先分清是网络慢还是模型慢。
 - **界面支持简体中文、繁體中文、English**：按浏览器语言自动选择，顶栏可切换。
 
@@ -40,6 +44,7 @@
 | 类型 | 说明 | 示例 |
 |---|---|---|
 | OpenAI 兼容 | `/v1/chat/completions`，包括 OpenAI、DeepSeek、Moonshot、OpenRouter、one-api / new-api 等中转站 | `https://api.openai.com/v1` |
+| Responses | 选择 `responses`，支持流式与非流式 | `https://api.openai.com/v1` |
 | Anthropic | `/v1/messages`，支持思考片段与 usage | `https://api.anthropic.com` |
 | Gemini | `generateContent` / `streamGenerateContent`，支持 thoughts | `https://generativelanguage.googleapis.com` |
 
@@ -120,18 +125,21 @@ apitest web               # 自动打开 http://127.0.0.1:8787
 apitest web --port 9000 --no-open
 ```
 
-<p align="center"><img src="docs/screenshots/summary.zh.png" width="880" alt="汇总表、排行与分布图"></p>
+<p align="center"><img src="docs/screenshots/summary.zh.png" width="880" alt="汇总表与排行"></p>
 
 | 页面 | 功能 |
 |---|---|
+| **总览** | 最近测速、监控健康度、24 小时延迟趋势、异常与当日费用估算 |
+| **接口体检** | 协议对比、能力校验、一致性测试、阶梯压测 |
+| **监控** | 定时检查、连续失败与恢复提醒、按小时的热力图 |
 | **测速** | 勾选模型，选场景（快速检查 / 标准 / 吞吐 / 稳定性）或自定义参数，`⌘/Ctrl+Enter` 开始。实时 KPI、每目标进度卡片与迷你曲线、流式输出内容、TTFT / 吞吐曲线、平均对比、TTFT 分布；结束后有排行、可排序汇总（含与上次同目标的 Δ、基线增量，点行展开每次请求）、逐次明细、导出 |
 | **端点** | 卡片式管理，改动自动保存到 `apitest.yaml`。编辑框里「测试连接」「拉取模型列表」并勾选加入；「快速测试」一键验证 Key |
-| **历史** | CLI 与 Web 共用。点开任意记录看完整报告；筛选、两条对比、按目标看 TTFT / 吞吐历史趋势 |
-| **模型** | 拉取端点模型，搜索、加入测试、单模型快速测速 |
+| **历史** | CLI 与 Web 共用。点开任意记录看完整报告；筛选、多条同条件对比、按目标看 TTFT / 吞吐历史趋势 |
+| **模型** | 拉取端点模型，搜索、加入测试、按筛选结果批测、失败复测、同模型跨站对比 |
 | **诊断** | 多端点拆解 DNS / TCP / TLS / HTTP 延迟，历史与趋势按端点查看 |
 | **设置** | 默认参数、主题、查看配置、清空历史 |
 
-界面只监听本机 `127.0.0.1`，API Key 只存在你本地的配置文件里。图表依赖 cdnjs 上的 Chart.js，CDN 不可用时表格与卡片照常工作。
+默认监听本机 `127.0.0.1`，图表使用内置 Chart.js。本地应用没有登录机制，配置备份包含密钥，请勿将服务直接开放给他人。
 
 界面语言按浏览器语言自动选择（简体中文 / 繁體中文 / English），顶栏可切换，URL 加 `?lang=en` 可强制指定。深链接：`#/run?replay=记录ID` 在测速页回放某次记录，`#/history?show=记录ID` 直接打开某条历史。
 
@@ -143,7 +151,7 @@ apitest web --port 9000 --no-open
 | **TTFT** | 发出请求到收到第一个 token（文本或思考片段） |
 | **TTFT 文本** | 到第一个可见文本 token。思考片段是否透传不影响它 |
 | **总耗时** | 发出请求到流结束 |
-| **tok/s** | 输出 tokens ÷（总耗时 − TTFT 文本），即真正生成阶段的速度 |
+| **tok/s** | 已知可见 tokens ÷ 首末文本片段之间的时长。单段或不足 50ms 时使用总耗时，流式集中返回不参与吞吐排名 |
 | **±** | 标准差；样本少于 5 次时以 ± 和 P90 为准，不要只看均值 |
 | **CV** | 标准差 / 均值，越小越稳（<15% 绿，<40% 黄） |
 | **卡顿** | 流式响应相邻两个 chunk 的最长间隔，对 coding 场景很敏感 |
@@ -185,7 +193,7 @@ apitest presets                       # 内置提示词预设
 
 ## 本地验证（不需要真实 Key）
 
-仓库自带一个同时模拟三种接口的服务器：
+仓库自带一个同时模拟四种接口的服务器：
 
 ```bash
 python tests/mock_server.py 8765 &
@@ -199,24 +207,25 @@ apitest run --url http://127.0.0.1:8765 -p gemini -m gemini-mock -n 2 --no-histo
 | 项目 | 位置 |
 |---|---|
 | 配置文件 | `--config` → `./apitest.yaml` → `~/.config/apitest/config.yaml` → `~/.apitest/config.yaml` |
-| 测速历史 | `~/.apitest/history.jsonl`（`APITEST_HISTORY` 可改） |
-| 诊断历史 | `~/.apitest/ping_history.jsonl`（`APITEST_PING_HISTORY` 可改） |
+| SQLite | `~/.apitest/history.jsonl.sqlite3`，可设置 `APITEST_DB` |
+| 旧测速历史（只读导入） | `~/.apitest/history.jsonl`（`APITEST_HISTORY` 可改） |
+| 旧诊断历史（只读导入） | `~/.apitest/ping_history.jsonl`（`APITEST_PING_HISTORY` 可改） |
 | 环境变量 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`、`APITEST_API_KEY`、`APITEST_PROXY` |
 
 ## 项目结构
 
 ```
 apitest/
-├── providers.py   三类接口的请求构造与 SSE 解析
+├── providers.py   四类接口的请求构造与 SSE 解析
 ├── runner.py      异步执行：计时、并发、交替轮询、持续压测
 ├── metrics.py     分位数、稳定性、基线增量、可比性提示
-├── report.py      终端表格、导出 JSON / CSV / Markdown
-├── history.py     测速与诊断历史（JSONL）
+├── report.py      终端表格、导出 JSON / CSV / Markdown / HTML
+├── history.py     测速与诊断历史（SQLite）
 ├── netcheck.py    DNS / TCP / TLS / HTTP 分阶段诊断
 ├── web.py         Starlette 后端，SSE 推送实时结果
-├── static/        单文件前端（无构建步骤）
+├── static/        分模块静态前端（无构建步骤）
 └── cli.py         命令行入口
-tests/mock_server.py   本地模拟三种接口
+tests/mock_server.py   本地模拟四种接口
 ```
 
 ## 常见问题

@@ -1,4 +1,5 @@
 """统计：分位数、均值、标准差、迷你图、按目标汇总。"""
+
 from __future__ import annotations
 
 import math
@@ -52,6 +53,7 @@ class Stats:
     mean: float = 0.0
     p50: float = 0.0
     p90: float = 0.0
+    p95: float = 0.0
     p99: float = 0.0
     max: float = 0.0
     std: float = 0.0
@@ -66,6 +68,7 @@ class Stats:
             mean=mean(values),
             p50=percentile(values, 50),
             p90=percentile(values, 90),
+            p95=percentile(values, 95),
             p99=percentile(values, 99),
             max=max(values),
             std=stdev(values),
@@ -86,6 +89,11 @@ class Summary:
     ok: int = 0
     fail: int = 0
     success_rate: float = 0.0
+    first_pass: float = 0
+    buffered: int = 0
+    overall_tps: Stats = field(default_factory=Stats)
+    thinking_time: Stats = field(default_factory=Stats)
+    reasoning_start: Stats = field(default_factory=Stats)
     ttfb: Stats = field(default_factory=Stats)
     ttft: Stats = field(default_factory=Stats)
     ttft_text: Stats = field(default_factory=Stats)  # 首个可见文本 token
@@ -118,7 +126,18 @@ class Summary:
 
     def to_dict(self) -> Dict:
         d = asdict(self)
-        for k in ("ttfb", "ttft", "ttft_text", "total", "tps", "out_tokens", "max_gap"):
+        for k in (
+            "overall_tps",
+            "thinking_time",
+            "reasoning_start",
+            "ttfb",
+            "ttft",
+            "ttft_text",
+            "total",
+            "tps",
+            "out_tokens",
+            "max_gap",
+        ):
             d[k] = {kk: round(vv, 4) if isinstance(vv, float) else vv for kk, vv in d[k].items()}
         d["ttft_series"] = [round(x, 4) for x in self.ttft_series]
         d["tps_series"] = [round(x, 2) for x in self.tps_series]
@@ -127,11 +146,46 @@ class Summary:
     @classmethod
     def from_dict(cls, d: Dict) -> "Summary":
         s = cls(target=d["target"], model=d["model"], provider=d.get("provider", ""))
-        for k in ("n", "ok", "fail", "success_rate", "in_tokens_mean", "reasoning_tokens_mean", "tokens_estimated", "cost_total", "retried", "errors", "ttft_series", "tps_series", "stream",
-                  "tokens_source", "text_chars_mean", "truncated", "stop_reasons", "text_hashes", "baseline", "ttft_vs_base", "total_vs_base", "tps_vs_base"):
+        for k in (
+            "first_pass",
+            "buffered",
+            "n",
+            "ok",
+            "fail",
+            "success_rate",
+            "in_tokens_mean",
+            "reasoning_tokens_mean",
+            "tokens_estimated",
+            "cost_total",
+            "retried",
+            "errors",
+            "ttft_series",
+            "tps_series",
+            "stream",
+            "tokens_source",
+            "text_chars_mean",
+            "truncated",
+            "stop_reasons",
+            "text_hashes",
+            "baseline",
+            "ttft_vs_base",
+            "total_vs_base",
+            "tps_vs_base",
+        ):
             if k in d:
                 setattr(s, k, d[k])
-        for k in ("ttfb", "ttft", "ttft_text", "total", "tps", "out_tokens", "max_gap"):
+        for k in (
+            "overall_tps",
+            "thinking_time",
+            "reasoning_start",
+            "ttfb",
+            "ttft",
+            "ttft_text",
+            "total",
+            "tps",
+            "out_tokens",
+            "max_gap",
+        ):
             if isinstance(d.get(k), dict):
                 setattr(s, k, Stats(**{kk: d[k].get(kk, 0) for kk in Stats.__dataclass_fields__}))
         return s
@@ -156,6 +210,10 @@ def summarize(results: List[RequestResult]) -> List[Summary]:
         s = Summary(target=rs[0].target, model=rs[0].model, provider=rs[0].provider, stream=rs[0].stream)
         s.n, s.ok, s.fail = len(rs), len(oks), len(rs) - len(oks)
         s.success_rate = s.ok / s.n if s.n else 0.0
+        s.first_pass = sum(r.attempt == 1 for r in oks) / s.n
+        s.buffered = sum(r.buffered for r in oks)
+        for k in ("overall_tps", "thinking_time", "reasoning_start"):
+            setattr(s, k, Stats.of([getattr(r, k) for r in oks if getattr(r, k) > 0]))
         s.ttfb = Stats.of([r.ttfb for r in oks if r.ttfb > 0])
         s.ttft = Stats.of([r.ttft for r in oks if r.ttft > 0])
         s.ttft_text = Stats.of([r.ttft_text for r in oks if r.ttft_text > 0])
@@ -172,7 +230,7 @@ def summarize(results: List[RequestResult]) -> List[Summary]:
         s.truncated = sum(1 for r in oks if r.truncated)
         s.stop_reasons = dict(Counter(r.stop_reason or "?" for r in oks))
         s.text_hashes = len({r.text_hash for r in oks if r.text_hash})
-        costs = [r.cost for r in oks if r.cost is not None]
+        costs = [r.cost for r in rs if r.cost is not None]
         s.cost_total = sum(costs) if costs else None
         s.retried = sum(1 for r in rs if r.attempt > 1)
         s.errors = dict(Counter(_short_err(r.error) for r in rs if not r.ok))
@@ -213,6 +271,10 @@ def comparability_notes(summaries: List[Summary]) -> List[str]:
         lens = [s.text_chars_mean for s in valid if s.text_chars_mean > 0]
         if lens and max(lens) > min(lens) * 1.3:
             notes.append(f"各目标输出长度差异较大（{min(lens):.0f}~{max(lens):.0f} 字），总耗时与吞吐对比仅供参考")
+    if any(s.buffered for s in valid):
+        notes.append("单段或短时集中返回，可能存在缓冲，不参与吞吐排名")
+    if any(s.retried for s in summaries):
+        notes.append("总耗时包含重试和退避，另见首次成功率")
     trunc = [s.label for s in valid if s.truncated]
     if trunc:
         notes.append("以下目标有请求因 max_tokens 截断：" + "、".join(trunc))
@@ -232,16 +294,25 @@ def _short_err(msg: str, n: int = 80) -> str:
 def rank(summaries: List[Summary]) -> Dict[str, Optional[Summary]]:
     """给出各维度冠军。"""
     valid = [s for s in summaries if s.ok > 0]
-    res: Dict[str, Optional[Summary]] = {"ttft": None, "tps": None, "total": None, "stable": None, "reliable": None}
+    res: Dict[str, Optional[Summary]] = {
+        "ttft": None,
+        "tps": None,
+        "total": None,
+        "stable": None,
+        "reliable": None,
+    }
     if not valid:
         return res
     with_ttft = [s for s in valid if s.ttft.n > 0]
     if with_ttft:
         res["ttft"] = min(with_ttft, key=lambda s: s.ttft.mean)
-        res["stable"] = min(with_ttft, key=lambda s: s.ttft.cv)
-    with_tps = [s for s in valid if s.tps.n > 0 and s.tokens_source == "usage"]
+        stable = [s for s in with_ttft if s.ttft.n >= 5 and s.success_rate >= 0.95]
+        if len(stable) >= 2:
+            res["stable"] = min(stable, key=lambda s: s.ttft.cv)
+    with_tps = [s for s in valid if s.tps.n > 0 and s.tokens_source == "usage" and not s.buffered]
     if with_tps:
         res["tps"] = max(with_tps, key=lambda s: s.tps.mean)
     res["total"] = min(valid, key=lambda s: s.total.mean)
-    res["reliable"] = max(valid, key=lambda s: (s.success_rate, -s.total.mean))
+    if len([s for s in valid if s.n >= 5]) >= 2:
+        res["reliable"] = max((s for s in valid if s.n >= 5), key=lambda s: (s.success_rate, -s.total.mean))
     return res

@@ -121,6 +121,11 @@
     },
   };
 
+  Object.assign(EN.exact, window.extraEN || {});
+
+  EN.rules.unshift([/^(\d+) 启用$/, '$1 enabled'],[/^(\d+) 最近检测$/, '$1 recent checks'],[/^(\d+) 次采样$/, '$1 samples'],[/^对比选中 \((\d+)\)$/, 'Compare ($1)'],[/^检测选中 \((\d+)\)$/, 'Test selected ($1)'],[/^检测全部筛选 \((\d+)\)$/, 'Test filtered ($1)'],[/^(\d+) 份报告 · SQLite (.+)$/, '$1 reports · SQLite $2'],[/^批测可用 (.+)$/, 'Available $1'],[/^已选 (\d+) · 可用 (\d+) · 异常 (\d+) · 未测 (\d+)$/, 'Selected $1 · available $2 · failed $3 · untested $4']);
+  EN.rules.unshift([/^(.+) · (\d+) 个模型$/, '$1 · $2 models']);
+  Object.assign(EN.frags, {'次实际请求': 'attempts', '次未定价': 'unpriced', '估算 ': 'estimated '});
   const EN_FRAGS = Object.entries(EN.frags).sort((a, b) => b[0].length - a[0].length);
   const TW_PHR = Object.entries(TW_PHRASES).sort((a, b) => b[0].length - a[0].length);
   const CJK = /[一-鿿、。，：（）]/;
