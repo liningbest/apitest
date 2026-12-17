@@ -2,39 +2,32 @@
 
 <img src="apitest/static/favicon.svg" width="72" alt="apitest">
 
-# apitest
+# apitest — 大模型 API 测速与中转站对比工具
 
-**在本地网页或命令行中检测、对比和监控大模型 API。**
+**用本地网页或命令行对比首字延迟、输出速度和费用，批量检测模型，持续监控 API 可用性。**
+
+LLM API Speed Test · Benchmark · Load Testing · Uptime Monitoring
 
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776ab?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/liningbest/apitest/actions/workflows/ci.yml/badge.svg)](https://github.com/liningbest/apitest/actions)
 [![Providers](https://img.shields.io/badge/providers-OpenAI%20%7C%20Anthropic%20%7C%20Gemini%20%7C%20%E4%B8%AD%E8%BD%AC%E7%AB%99-555)](#支持的接口)
 
-[English](README.md) · [快速开始](#快速开始) · [Web 界面](#web-界面) · [指标口径](#指标口径) · [对比实验怎么做才可信](#对比实验怎么做才可信)
+[English](README.md) · [快速开始](#快速开始) · [协议与兼容性](#支持的接口) · [使用场景](#使用场景) · [下载最新版](https://github.com/liningbest/apitest/releases/latest) · [升级指南](docs/workbench.zh-CN.md)
 
 </div>
 
 ---
 
-同一个模型，走中转站比直连多等多久才能看到第一个字？并发升到多少会开始限流？哪家网关在晚高峰仍然稳定？
+同一个模型，走中转站要多等多久才能看到第一个字？并发升到多少会开始限流？晚高峰哪家网关更稳定？
 
-**apitest** 用相同的提示词向多个端点发起请求，对比首字延迟、可见文本生成速度、成功率和预估费用。支持 **OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 和 Google Gemini**，也可以测试兼容这些协议的中转站。
+**apitest** 向多个端点交替发送相同提示词，分别记录首个 token 延迟（TTFT）、首个可见文字延迟、每秒输出 token 数、成功率和预估费用。可以把直连设为基线，也可以批量对比 **OpenAI、Claude、Gemini** 和兼容接口。
 
 <p align="center"><img src="docs/screenshots/summary.zh.png" width="880" alt="两个模拟模型的首字延迟、吞吐和成功率对比"></p>
 
-## 可以做什么
+[观看 18 秒操作演示](docs/screenshots/demo.gif) · [查看功能截图](docs/screenshots/README.md) · [版本记录](CHANGELOG.md)
 
-| 任务 | 查看结果 |
-|---|---|
-| 对比网关 | 把直连端点设为基线，多轮对比首个 token、首个可见文字、总耗时和卡顿。 |
-| 检查接口兼容性 | 拉取模型列表，再验证实际生成、流式响应、工具调用、结构化输出、图片理解和多轮对话。 |
-| 批量检测模型 | 筛选模型、批量测试、复测失败项，跨端点对比返回的模型名和文本哈希。 |
-| 选择并发档位 | 逐阶增加并发，观察首字 P95、总吞吐、限流率和失败率，查看建议并发数。 |
-| 长期监控 | 按时段自动采样，查看小时热力图，在连续失败和恢复时通过 Webhook 接收通知。 |
-| 估算费用与复盘 | 设置请求数和预算上限，按相同测试条件对比历史记录，导出 HTML、JSON、CSV 或 Markdown。 |
-
-[0.6 使用与升级指南](docs/workbench.zh-CN.md) · [版本记录](CHANGELOG.md)
+截图与演示均使用模拟数据，展示如何解读报告，不代表真实厂商的性能。
 
 ## 快速开始
 
@@ -71,12 +64,16 @@ uv run apitest lab --url http://127.0.0.1:8765 --key demo -m mock-fast --mode la
 
 ## 支持的接口
 
-| 类型 | 说明 | 示例 |
+| 协议 | 命令行参数 | 路径或方法 |
 |---|---|---|
-| OpenAI 兼容 | `/v1/chat/completions`，包括 OpenAI、DeepSeek、Moonshot、OpenRouter、one-api / new-api 等中转站 | `https://api.openai.com/v1` |
-| Responses | 选择 `responses`，支持流式与非流式 | `https://api.openai.com/v1` |
-| Anthropic | `/v1/messages`，支持思考片段与 usage | `https://api.anthropic.com` |
-| Gemini | `generateContent` / `streamGenerateContent`，支持 thoughts | `https://generativelanguage.googleapis.com` |
+| OpenAI Chat Completions | `-p openai` | `/v1/chat/completions` |
+| OpenAI Responses | `-p responses` | `/v1/responses` |
+| Anthropic Claude Messages | `-p anthropic` | `/v1/messages` |
+| Google Gemini | `-p gemini` | `generateContent` 或 `streamGenerateContent` |
+
+**OpenAI 兼容接口**可用于接入 DeepSeek、OpenRouter 等服务，或通过 One API、New API 等中转站测试。Ollama、vLLM、LM Studio 等本地服务也可在开放兼容接口时使用。以上是按协议接入的示例，具体能力取决于模型、网关和部署配置，未逐一实网认证。
+
+配置好下方示例中的 `relay` 后，可运行 `apitest lab -e relay --checks models,stream` 分别检查模型列表和流式生成。能列出模型不代表拥有生成权限，返回的模型名和文本哈希也无法单独证明模型身份。
 
 ## 接入真实端点
 
@@ -99,31 +96,69 @@ endpoints:
   openai:
     base_url: https://api.openai.com/v1
     api_key: ${OPENAI_API_KEY}            # 支持引用环境变量
-    models: [gpt-4o-mini, gpt-4o]
+    models: [gpt-4o-mini]
     price: { gpt-4o-mini: [0.15, 0.60] }  # USD / 1M tokens [输入, 输出]，可选，用于估算费用
   claude:
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: ${ANTHROPIC_API_KEY}
     models: [your-anthropic-model]
+  gemini:
+    provider: gemini
+    base_url: https://generativelanguage.googleapis.com
+    api_key: ${GEMINI_API_KEY}
+    models: [your-gemini-model]
   relay:
     base_url: https://relay.example.com/v1
     api_key: ${RELAY_API_KEY}
     models: [gpt-4o-mini]
+    price: { gpt-4o-mini: [0.20, 0.80] }
     headers: { X-Custom: value }          # 可选：附加请求头
 ```
 
-执行 `apitest run --all` 可交替测试已配置的模型。下面是一份两端点对比的示例。
+## 使用场景
 
+以下命令沿用上面的端点名称。请先替换示例地址、模型名和单价。调用真实接口可能产生费用。
+
+### 如何测试 AI API 中转站速度？
+
+把直连设为基线，两条线路使用同一个模型，各发起 10 次请求。报告中的 TTFT 增量为正，表示这次测试中走中转站等得更久。再运行 `apitest ping -e relay`，查看 DNS、TCP、TLS 等网络阶段的耗时。
+
+```bash
+apitest run -e openai -e relay -m gpt-4o-mini -n 10 --baseline openai/gpt-4o-mini --export compare.md
 ```
-                                测速汇总  (10 次请求，用时 41.2s)
-╭──┬────────────────────┬──────┬───────┬─────────────┬──────────┬─────────────┬────────┬─────────┬───────┬────────┬──────╮
-│# │ 目标 / 模型        │ 成功 │  TTFB │  TTFT ±波动 │ TTFT P90 │ TTFT vs基线 │ 总耗时 │ 输出tok │ tok/s │ 稳定CV │ 卡顿 │
-├──┼────────────────────┼──────┼───────┼─────────────┼──────────┼─────────────┼────────┼─────────┼───────┼────────┼──────┤
-│1 │ openai/gpt-4o-mini │  5/5 │ 412ms │ 480ms ±61ms │    556ms │        基线 │  4.21s │     318 │  86.3 │    13% │ 210ms│
-│2 │ relay/gpt-4o-mini  │  5/5 │ 690ms │ 812ms ±95ms │    937ms │      +332ms │  4.60s │     311 │  82.9 │    12% │ 640ms│
-╰──┴────────────────────┴──────┴───────┴─────────────┴──────────┴─────────────┴────────┴─────────┴───────┴────────┴──────╯
+
+### 如何对比 Claude、GPT 和 Gemini 的 API 延迟？
+
+```bash
+apitest run -e openai -e claude -e gemini --preset medium -n 5 --export models.html
 ```
+
+比较同一任务下的首个可见文字延迟与总耗时。不同模型的推理和回答长度也会影响结果。想单独看线路差异时，尽量固定模型。
+
+### 如何测量首字延迟和每秒输出 token 数？
+
+进入「测速」选择「标准」场景，完成 5 轮测试后打开「图表」。TTFT 会计入思考片段，想知道用户等多久才看到回答，请看「TTFT 文本」。长文本吞吐可以用 `apitest run -e openai --preset long -n 5` 测量。
+
+### 如何批量检测 API 模型是否可用？
+
+在「模型中心」拉取列表，按名称筛选后批测，排查权限或限流问题后只复测失败项。脚本可用 `apitest lab -e relay --mode batch --json` 检测该端点已配置的模型。
+
+### 如何测试并发上限和限流？
+
+在有权测试的端点上打开「接口体检 → 阶梯压测」。下面的命令依次测试并发 1、2、4，每档请求数为并发数的两倍，最多 14 次。单档失败率达到 20% 就不再升档。结合首字 P95、总吞吐和限流率选档。[查看阶梯压测示例](docs/screenshots/ladder.zh.png)。
+
+```bash
+apitest lab -e relay --mode ladder --steps 1,2,4 --repeat 2 --stop-rate 20 --max-requests 14
+```
+
+### 如何长期监控 API 稳定性？
+
+在「监控」中选择模型，设置间隔、时段与连续失败阈值。用小时热力图查看晚高峰的延迟和故障，灰色表示没有样本。需要收到故障和恢复通知时，在设置中配置 Webhook。监控期间需保持本机 Web 服务运行。
+
+### 如何比较不同供应商的性价比？
+
+在「端点」按每百万 token 填写输入、输出单价。用同一提示词测速，打开「性价比」，对比每次成功请求、每万输出 token 的预估费用和整体吞吐。未定价请求会单独标注。
 
 ## Web 界面
 
@@ -132,19 +167,18 @@ apitest web               # 自动打开 http://127.0.0.1:8787
 apitest web --port 9000 --no-open
 ```
 
-<p align="center"><img src="docs/screenshots/run.zh.png" width="880" alt="测速进度与实时流式输出"></p>
+<details>
+<summary>展开查看 18 秒演示，从选择模型到查看延迟和吞吐曲线（英文界面）</summary>
 
-| 页面 | 功能 |
+![在本地选择两个模拟模型，对比五轮测速结果与图表](docs/screenshots/demo.gif)
+
+</details>
+
+| [总览与可用率](docs/screenshots/overview.zh.png) | [四协议对比](docs/screenshots/protocols.zh.png) |
 |---|---|
-| **总览** | 最近测速、监控健康度、24 小时延迟趋势、异常与当日费用估算 |
-| **接口体检** | 协议对比、能力校验、一致性测试、阶梯压测 |
-| **监控** | 定时检查、连续失败与恢复提醒、按小时的热力图 |
-| **测速** | 勾选模型，选场景（快速检查 / 标准 / 吞吐 / 稳定性）或自定义参数，`⌘/Ctrl+Enter` 开始。实时 KPI、每目标进度卡片与迷你曲线、流式输出内容、TTFT / 吞吐曲线、平均对比、TTFT 分布；结束后有排行、可排序汇总（含与上次同目标的 Δ、基线增量，点行展开每次请求）、逐次明细、导出 |
-| **端点** | 卡片式管理，改动自动保存到 `apitest.yaml`。编辑框里「测试连接」「拉取模型列表」并勾选加入；「快速测试」一键验证 Key |
-| **历史** | CLI 与 Web 共用。点开任意记录看完整报告；筛选、多条同条件对比、按目标看 TTFT / 吞吐历史趋势 |
-| **模型** | 拉取端点模型，搜索、加入测试、按筛选结果批测、失败复测、同模型跨站对比 |
-| **诊断** | 多端点拆解 DNS / TCP / TLS / HTTP 延迟，历史与趋势按端点查看 |
-| **设置** | 默认参数、主题、查看配置、清空历史 |
+| ![总览页的小时延迟曲线和各端点可用率](docs/screenshots/overview.zh.png) | ![四种 API 协议的成功率、首字延迟和吞吐](docs/screenshots/protocols.zh.png) |
+
+「历史」支持按相同条件对比、回放、收藏、备注和趋势分析，可导出 HTML、JSON、CSV 或 Markdown。[查看历史对比](docs/screenshots/comparison.zh.png) · [浏览全部截图](docs/screenshots/README.md)。
 
 默认监听本机 `127.0.0.1`，图表使用内置 Chart.js。本地应用没有登录机制，配置备份包含密钥，请勿将服务直接开放给他人。
 
@@ -168,15 +202,10 @@ apitest web --port 9000 --no-open
 
 ## 对比实验怎么做才可信
 
-1. **交替轮询**（默认）：第 1 轮 A、B、C 各一次，再第 2 轮……把供应商负载随时间的漂移摊平。`--order sequential` 逐个跑完；`--order parallel` 全部并行会互相抢带宽，只适合压测。
-2. **设基线**：`--baseline 端点/模型` 把直连上游设为基线，报告直接给出每个网关的 TTFT / 总耗时增量。
-3. **固定请求**：同一预设、同一 `max_tokens`；需要完全可复现时加 `--temperature 0`（部分模型不接受该参数）。每次输出的字数与文本哈希都会记录，输出长度差异超过 30% 会被标记为不可比。
-4. **看分布不看均值**：至少 5 轮，看 P90、± 和 CV；稳定性场景用 `--duration 60 -c 4`。
-5. **先诊断再测速**：`apitest ping` 能告诉你 800ms 里有多少是 TLS 握手。
-
-```bash
-apitest run -e openai -e relay -m gpt-4o-mini -n 10 --baseline openai/gpt-4o-mini --export compare.md
-```
+1. 默认交替轮询各目标，减少不同时段造成的偏差。`--order parallel` 会并行跑多个目标，可能争用本机带宽。
+2. 固定提示词、输出上限和采样参数。各模型对 `--temperature 0` 的支持不同，输出仍可能变化。
+3. 至少跑 5 轮，结合 P90、标准差和 CV 看波动。输出长度相差过大时，谨慎解读总耗时与吞吐排名。
+4. 区分诊断与生成。HTTP 连通、能拉取模型列表、能完成一次生成分别回答不同的问题。
 
 ## 更多用法
 
